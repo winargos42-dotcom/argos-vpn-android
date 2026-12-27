@@ -1,0 +1,33 @@
+name: Emulator smoke test
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', 'tests/device/**', '.github/workflows/device.yml', 'build.sh']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare disposable runner
+        run: |
+          test -e /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "system-images;android-35;google_apis;x86_64" "emulator" "platform-tools"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n argos-test -k 'system-images;android-35;google_apis;x86_64'
+      - name: Test TUN and Xray with a loopback TLS peer
+        run: |
+          export PATH="$ANDROID_SDK_ROOT/platform-tools:$PATH"
+          "$ANDROID_SDK_ROOT/emulator/emulator" -avd argos-test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -no-metrics > /tmp/avd.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill || true; tail -20 /tmp/avd.log' EXIT
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          bash tests/device/test.sh

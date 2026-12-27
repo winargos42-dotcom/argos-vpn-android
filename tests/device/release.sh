@@ -58,3 +58,6 @@ grep -Fx "Activity: $pkg/.MainActivity" <<<"$launch"
 sleep 2
 device 20 shell pidof "$pkg" | grep -Eq '^[0-9]+$'
 echo "PASS signed release $version API $api MainActivity"
+if [[ "$avd:$api" == argos-test:35 ]]; then
+    timeout -k 8 300 python3 -B "$root/tests/device/guest_import.py" "$serial"
+fi

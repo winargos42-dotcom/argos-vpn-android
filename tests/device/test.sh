@@ -5,6 +5,10 @@ cd "$(dirname "$0")/../.."
 test "${GITHUB_ACTIONS:-}" = true
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 test -z "$(adb shell pm list packages win.argosssss.vpn | tr -d '\r')" || exit 1
+# Pairing uses the original profile allowlist and removes its test APK before
+# the independent tunnel test below builds a different, loopback-only APK.
+bash tests/device/pairing.sh
+test -z "$(adb shell pm list packages win.argosssss.vpn | tr -d '\r')" || exit 1
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp -R app licenses build.sh "$tmp/"

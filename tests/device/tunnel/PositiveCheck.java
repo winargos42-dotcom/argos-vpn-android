@@ -86,10 +86,14 @@ public final class PositiveCheck extends Instrumentation {
             require(res!=null && ("ARGOS/"+nonce).equals(res.getString("reply")));
             int uid=res.getInt("uid",-1);
             require(uid>0 && uid!=android.os.Process.myUid() && Tunnel.state.connected && tun());
-            stage="stop";
-            c.stopService(new Intent(c,Tunnel.class));
+            report.putString("roundtrip","SECOND_UID_HTTPS_OK");
+            stage="disconnect-button";
+            runOnMainSync(a::toggle);
             for(int i=0;i<50&&(!Tunnel.state.idle()||tun());i++)Thread.sleep(150);
-            require(Tunnel.state.idle()&&!tun());
+            stage="return-to-idle";
+            require(Tunnel.state.idle());
+            stage="release-tun";
+            require(!tun());
             report.putString("payload","SECOND_UID_GUEST_HTTPS_PASS");
             status=Activity.RESULT_OK;
         }catch(Throwable t){report.putString("failure",stage+" "+t.getClass().getSimpleName());}

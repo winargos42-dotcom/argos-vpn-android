@@ -9,7 +9,7 @@ import java.net.ConnectException;
 
 public final class Tunnel extends VpnService {
     static final String START="win.argosssss.vpn.START";
-    private static final String STOP="win.argosssss.vpn.STOP";
+    static final String STOP="win.argosssss.vpn.STOP";
     private static final String CHANNEL="argos.vpn";
     static final class State {
         final String title,detail;

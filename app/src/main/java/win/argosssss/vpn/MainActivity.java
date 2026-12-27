@@ -104,7 +104,12 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     }
     public void toggle(){
         if(Tunnel.state.busy)return;
-        if(Tunnel.state.connected){stopService(new Intent(this,Tunnel.class));return;}
+        if(Tunnel.state.connected){
+            // Android can keep an active VpnService bound after stopService().
+            // Use the same explicit shutdown path as the notification action.
+            startService(new Intent(this,Tunnel.class).setAction(Tunnel.STOP));
+            return;
+        }
         if(nodes.length==0){importKeys();return;}
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
             && !getPreferences(MODE_PRIVATE).getBoolean("asked",false)){

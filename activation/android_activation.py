@@ -253,14 +253,16 @@ class Activation:
             return _error(503, "unavailable")
 
 
-def handle_android(handler, service):
+def handle_android(handler, service, *, limits=None):
     """Install at the start of preview do_POST. All other routes fall through."""
     if handler.path not in (START, EXCHANGE):
         return False
     handler.close_connection = True
     headers = handler.headers
     sizes = headers.get_all("Content-Length", [])
-    if ("Origin" in headers or "Transfer-Encoding" in headers or
+    if limits is not None and not limits.allow(handler):
+        status, data = _error(429, "busy")
+    elif ("Origin" in headers or "Transfer-Encoding" in headers or
             len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,4}", sizes[0]) or
             not 0 < int(sizes[0]) <= MAX_BODY or
             len(headers.get_all("Content-Type", [])) != 1 or

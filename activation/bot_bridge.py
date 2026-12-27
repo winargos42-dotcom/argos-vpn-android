@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import pwd
 import socket
 import socketserver
 import stat
@@ -17,14 +18,31 @@ def _peer_uid(sock):
     return struct.unpack("iII", raw)[1]
 
 
+def _trusted(sock, identity):
+    """Resolve DynamicUser accounts for each connection, never cache a recycled UID."""
+    try:
+        uid = _peer_uid(sock)
+        if type(identity) is int:
+            return uid == identity
+        if not isinstance(identity, str) or not identity:
+            return False
+        return (pwd.getpwnam(identity).pw_uid == uid
+                and pwd.getpwuid(uid).pw_name == identity)
+    except (OSError, KeyError, ValueError, OverflowError):
+        return False
+
+
 class _Receiver(socketserver.StreamRequestHandler):
     timeout = 2
 
     def handle(self):
-        if _peer_uid(self.request) != self.server.bot_uid:
+        if not _trusted(self.request, self.server.bot_uid):
             return
         try:
             raw = self.rfile.readline(512)
+            if raw == b"PING\n":
+                self.wfile.write(b"PONG\n")
+                return
             if not raw.endswith(b"\n"):
                 return
             uid, text = json.loads(raw.decode("utf8"))
@@ -41,8 +59,33 @@ class _Receiver(socketserver.StreamRequestHandler):
 
 
 @contextlib.contextmanager
+def _run_bridge(address, service, bot_uid, *, filesystem):
+    with socketserver.UnixStreamServer(address, _Receiver) as bridge:
+        try:
+            bridge.bot_uid, bridge.service = bot_uid, service
+            if filesystem:
+                os.chmod(address, 0o660)
+            thread = threading.Thread(target=bridge.serve_forever, args=(0.1,), daemon=True)
+            thread.start()
+            try:
+                yield bridge
+            finally:
+                bridge.shutdown()
+                thread.join()
+        finally:
+            if filesystem:
+                Path(address).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
 def serve_bridge(path, service, *, bot_uid):
-    """Call from preview main thread, inside a private per-service RuntimeDirectory."""
+    """A private RuntimeDirectory or a Linux abstract name with mutual peer checks."""
+    if isinstance(path, str) and path.startswith("\0"):
+        if not isinstance(bot_uid, str) or not bot_uid or len(path) == 1:
+            raise ValueError("abstract socket requires a named service account")
+        with _run_bridge(path, service, bot_uid, filesystem=False) as bridge:
+            yield bridge
+        return
     path = Path(path)
     parent = path.parent.stat()
     if parent.st_uid != os.geteuid() or parent.st_mode & 0o027:
@@ -62,19 +105,23 @@ def serve_bridge(path, service, *, bot_uid):
             else:
                 raise RuntimeError("another bridge is running")
 
-    with socketserver.UnixStreamServer(str(path), _Receiver) as bridge:
-        try:
-            bridge.bot_uid, bridge.service = bot_uid, service
-            os.chmod(path, 0o660)
-            thread = threading.Thread(target=bridge.serve_forever, args=(0.1,), daemon=True)
-            thread.start()
-            try:
-                yield bridge
-            finally:
-                bridge.shutdown()
-                thread.join()
-        finally:
-            path.unlink(missing_ok=True)
+    with _run_bridge(str(path), service, bot_uid, filesystem=True) as bridge:
+        yield bridge
+
+
+def bridge_ready(path, *, preview_uid):
+    """Non-mutating health check. Never transmits a Telegram message."""
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(3)
+            sock.connect(str(path))
+            if not _trusted(sock, preview_uid):
+                return False
+            sock.sendall(b"PING\n")
+            with sock.makefile("rb") as stream:
+                return stream.readline(16) == b"PONG\n"
+    except OSError:
+        return False
 
 
 def bot_reply(message, path, *, preview_uid):
@@ -92,7 +139,7 @@ def bot_reply(message, path, *, preview_uid):
 
 
 def _ask(sock, cmd, preview_uid):
-    if _peer_uid(sock) != preview_uid:
+    if not _trusted(sock, preview_uid):
         return UNAVAILABLE
     sock.sendall(json.dumps(cmd, ensure_ascii=False).encode("utf8") + b"\n")
     with sock.makefile("rb") as stream:

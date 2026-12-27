@@ -16,6 +16,7 @@ bash tests/device/release.sh "$tmp/release.apk"
 # Pairing uses the original profile allowlist and removes its test APK before
 # the independent tunnel test below builds a different, loopback-only APK.
 bash tests/device/pairing.sh
+ARGOS_SOURCE="$PWD" bash tests/device/tunnel/run.sh
 test -z "$(adb shell pm list packages win.argosssss.vpn | tr -d '\r')" || exit 1
 cp -R app licenses build.sh "$tmp/"
 cp tests/device/DeviceCheck.java "$tmp/app/src/main/java/win/argosssss/vpn/"

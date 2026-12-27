@@ -50,7 +50,8 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     private void draw(){
         Tunnel.State s=Tunnel.state;last=s;
         String detail=s.detail;
-        if(detail.isEmpty())detail=nodes.length==0 ? "Получите доступ через Telegram или вставьте ключи ARGOS." :
+        if(detail.isEmpty())detail=nodes.length==0 ? "Получите доступ через Telegram или импортируйте гостевой ключ." :
+            nodes.length==2 && choice==0 ? "Сохранён сервер "+nodes[1]+"." :
             choice==0 ? "Выберем доступный сервер при подключении." : "Выбран сервер "+nodes[choice]+".";
         screen.render(s.title,detail,s.connected,s.busy,nodes,choice);
     }
@@ -89,7 +90,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         field.setSaveEnabled(false);
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Ключи ARGOS")
-            .setMessage("Вставьте одну ссылку или всё сообщение с ключами от бота.")
+            .setMessage("Вставьте гостевой ключ VPS2 отдельно или до трёх ключей из кабинета. Порт менять не нужно.")
             .setView(field).setPositiveButton("Импортировать",null).setNegativeButton("Отмена",null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(d->field.getText().clear());
@@ -98,7 +99,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
             try{
                 String[] links=Profiles.parse(field.getText().toString());
                 dialog.dismiss();accept(links);
-            }catch(Exception e){field.setError("Проверьте ключи ARGOS. Допустимо до трёх разных серверов.");}
+            }catch(Exception e){field.setError("Нужна полная ссылка VMess. Гостевой ключ на порту 10443 импортируйте отдельно.");}
         });
     }
     public void toggle(){

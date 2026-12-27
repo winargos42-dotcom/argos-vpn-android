@@ -22,15 +22,17 @@ public final class Profiles {
         "(?<!\\S)`?(vmess://[a-zA-Z0-9+/]{20,2048}={0,2})`?(?!\\S)");
     private static final Pattern UUID4 = Pattern.compile(
         "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
-    // The bot emits a flat object with printable ASCII strings. Do not rely on
+    // Labels can contain Unicode. Never use input labels for routing. Do not rely on
     // JSONTokener's permissive treatment of comments, duplicate names or suffixes.
     private static final Pattern FIELD = Pattern.compile(
         "\\s*\"(v|ps|add|port|id|aid|scy|net|type|host|path|tls|sni|alpn|fp)\"\\s*:\\s*"
-        + "(?:\"([ a-zA-Z0-9_.-]{0,96})\"|(0|2|24443))\\s*([,}])");
+        + "(?:\"((?:[^\"\\\\\\p{Cntrl}]|\\\\u[0-9a-fA-F]{4}){0,96})\"|(0|2|24443|10443))\\s*([,}])");
     private final int node;
+    private final boolean guest;
     private final String id;
 
-    private Profiles(int node, String id) {
+    private Profiles(int node, String id, boolean guest) {
+        this.guest = guest;
         this.node = node;
         this.id = id;
     }
@@ -44,11 +46,14 @@ public final class Profiles {
         Map<Integer, String> nodes = new LinkedHashMap<>();
         Matcher matches = LINK.matcher(text);
         int start = 0;
+        boolean guest = false;
         while (matches.find()) {
-            if (text.indexOf(SCHEME, start) != matches.start(1) || nodes.size() >= 3)
+            if (guest || text.indexOf(SCHEME, start) != matches.start(1) || nodes.size() >= 3)
                 throw invalid();
             String uri = matches.group(1);
             Profiles p = decode(uri);
+            guest = p.guest;
+            if (guest && !nodes.isEmpty()) throw invalid();
             if (nodes.put(p.node, uri) != null) throw invalid();
             start = matches.end();
         }
@@ -67,7 +72,8 @@ public final class Profiles {
         }
         String padded = Base64.getEncoder().encodeToString(raw);
         if (!padded.equals(encoded) && !padded.replace("=", "").equals(encoded)) throw invalid();
-        String json = new String(raw, StandardCharsets.US_ASCII);
+        String json = new String(raw, StandardCharsets.UTF_8);
+        if (json.indexOf('\uFFFD') >= 0) throw invalid();
         if (!json.startsWith("{") || !json.endsWith("}")) throw invalid();
         Map<String, String> fields = new HashMap<>();
         Matcher item = FIELD.matcher(json);
@@ -88,20 +94,23 @@ public final class Profiles {
         for (int i = 0; i < HOSTS.length; i++) {
             if (HOSTS[i].equals(fields.get("add"))) node = i;
         }
+        boolean guest = node == 0 && "10443".equals(fields.get("port"));
         if (pos != json.length() || node < 0 || !HOSTS[node].equals(fields.get("sni"))
-                || !"2".equals(fields.get("v")) || !"24443".equals(fields.get("port"))
+                || !"2".equals(fields.get("v")) || (!guest && !"24443".equals(fields.get("port")))
                 || !"0".equals(fields.get("aid")) || !"tcp".equals(fields.get("net"))
-                || !"tls".equals(fields.get("tls")) || !"aes-128-gcm".equals(fields.get("scy"))
+                || !"tls".equals(fields.get("tls"))
+                || !("aes-128-gcm".equals(fields.get("scy")) || (guest && "auto".equals(fields.get("scy"))))
                 || !"none".equals(fields.getOrDefault("type", "none"))
                 || !UUID4.matcher(fields.getOrDefault("id", "")).matches()) throw invalid();
         for (String key : new String[] {"host", "path", "alpn", "fp"}) {
             if (!fields.getOrDefault(key, "").isEmpty()) throw invalid();
         }
-        return new Profiles(node, fields.get("id"));
+        return new Profiles(node, fields.get("id"), guest);
     }
 
     public static String name(String uri) throws Exception {
-        return LABELS[decode(uri).node];
+        Profiles p = decode(uri);
+        return p.guest ? "VPS2 Гость" : LABELS[p.node];
     }
 
     // Xray 26.12.22 requires a flat VMess outbound. Never copy raw settings
@@ -112,7 +121,7 @@ public final class Profiles {
         JSONObject tls = new JSONObject().put("serverName", host);
         JSONObject stream = new JSONObject().put("network", "tcp").put("security", "tls")
             .put("tlsSettings", tls);
-        JSONObject settings = new JSONObject().put("address", host).put("port", 24443)
+        JSONObject settings = new JSONObject().put("address", host).put("port", p.guest ? 10443 : 24443)
             .put("id", p.id).put("security", "aes-128-gcm");
         JSONObject vmess = new JSONObject().put("protocol", "vmess").put("tag", "argos")
             .put("settings", settings).put("streamSettings", stream);

@@ -21,6 +21,7 @@ import time
 HERE = Path(__file__).resolve().parent
 PROFILES = HERE.parents[1] / 'app/src/main/java/win/argosssss/vpn/Profiles.java'
 LOCAL = '127.0.0.1'
+NODES = ('VPS2', 'BLR1', 'LC1', 'VPS2-guest')
 
 
 def must(value, message):
@@ -99,19 +100,22 @@ def probe(port, target, correct_password=True):
         must(read(s, 21) == b'echo/' + payload, 'Unexpected echo')
 
 
-def integration(xray, tmp):
-    probe_cfg = json.loads((tmp / 'BLR1-probe.json').read_text())
+def integration(xray, tmp, node):
+    probe_cfg = json.loads((tmp / (node + '-probe.json')).read_text())
     outbound = probe_cfg['outbounds'][0]
     tls = outbound['streamSettings']['tlsSettings']
     server_port = new_port()
     outbound['settings'].update(address=LOCAL, port=server_port)
     # Replace the remote hostname only for the test. This certificate and trust
     # root are never included in the Java client or a packaged VPN profile.
-    tls['serverName'] = 'argos.test'
+    # The guest host is an IP literal, so test IP Subject Alternative Name verification.
+    guest = node == 'VPS2-guest'
+    tls['serverName'] = LOCAL if guest else 'argos.test'
+    san = 'IP:' + LOCAL if guest else 'DNS:argos.test'
     cert, key = str(tmp / 'cert.pem'), str(tmp / 'key.pem')
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                     '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=argos.test',
-                    '-addext', 'subjectAltName=DNS:argos.test'], check=True,
+                    '-addext', 'subjectAltName=' + san], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     tls.update(disableSystemRoot=True, certificates=[{'certificateFile': cert, 'usage': 'verify'}])
     peer = {'protocol': 'vmess', 'listen': LOCAL, 'port': server_port,
@@ -143,31 +147,32 @@ def integration(xray, tmp):
                         raise AssertionError('TLS hostname mismatch accepted')
         finally:
             echo.shutdown()
-    print('PASS: SOCKS5 authentication, VMess+TLS echo, TLS hostname mismatch rejected')
+    print(f'PASS {node}: SOCKS5 authentication, VMess+TLS echo, TLS hostname mismatch rejected')
 
 
 def main(jar, xray):
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
         subprocess.run(['java', 'com.sun.tools.javac.Main', '-source', '8', '-target', '8',
-                        '-Xlint:-options', '-d', work, '-cp', jar, str(PROFILES),
+                        '-Xlint:-options', '-encoding', 'UTF-8', '-d', work, '-cp', jar, str(PROFILES),
                         str(HERE / 'TestProfiles.java')], check=True)
         subprocess.run(['java', '-cp', work + os.pathsep + jar, 'win.argosssss.vpn.TestProfiles',
                         work], check=True)
         files = list(tmp.glob('*.json'))
-        must(len(files) == 6, 'Expected 6 test profiles')
+        must(len(files) == 2 * len(NODES), 'Expected TUN and SOCKS5 profiles for each node')
         for profile in files:
             subprocess.run([xray, 'run', '-test', '-c', str(profile)], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Core launches both inbounds in the same process, passing JSON on stdin.
-        for node in ('VPS2', 'BLR1', 'LC1'):
+        for node in NODES:
             cfg = json.loads((tmp / (node + '-tun.json')).read_text())
             cfg['inbounds'] += json.loads((tmp / (node + '-probe.json')).read_text())['inbounds']
             subprocess.run([xray, 'run', '-test', '-format', 'json', '-c', 'stdin:'],
                            input=json.dumps(cfg).encode(), check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print('PASS: 9 Xray configuration checks (3 TUN + 3 SOCKS5 + 3 combined)')
-        integration(xray, tmp)
+        print('PASS: 12 Xray configuration checks (4 TUN + 4 SOCKS5 + 4 combined)')
+        for node in ('BLR1', 'VPS2-guest'):
+            integration(xray, tmp, node)
 
 
 if __name__ == '__main__':

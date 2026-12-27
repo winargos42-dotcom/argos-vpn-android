@@ -33,7 +33,77 @@ public final class TestProfiles {
             check(!message.contains(ID) && !message.contains("vmess://") && ex.getCause() == null);
         }
     }
+    private static void checkConfig(String uri, String host, int port, String dir, String name) throws Exception {
+        String tunJson = Profiles.config(uri);
+        String socksJson = Profiles.probeConfig(uri, 30597, "tester", "probe-pass");
+        JSONObject tun = new JSONObject(tunJson);
+        JSONObject socks = new JSONObject(socksJson);
+        check(tun.getJSONArray("inbounds").length() == 1);
+        JSONObject in = tun.getJSONArray("inbounds").getJSONObject(0);
+        check(in.getString("protocol").equals("tun"));
+        check(in.getJSONObject("settings").getInt("mtu") == 1400);
+        check(!in.getJSONObject("settings").has("autoSystemRoutingTable"));
+        check(tun.getJSONArray("outbounds").length() == 1);
+        check(socks.getJSONArray("outbounds").toString().equals(tun.getJSONArray("outbounds").toString()));
+        JSONObject out = tun.getJSONArray("outbounds").getJSONObject(0);
+        check("vmess".equals(out.getString("protocol")));
+        JSONObject vmess = out.getJSONObject("settings");
+        check(host.equals(vmess.getString("address")));
+        check(vmess.getInt("port") == port);
+        check(vmess.getString("id").equals(ID));
+        check(vmess.getString("security").equals("aes-128-gcm"));
+        JSONObject stream = out.getJSONObject("streamSettings");
+        check("tcp".equals(stream.getString("network")));
+        check("tls".equals(stream.getString("security")));
+        check(!stream.getJSONObject("tlsSettings").optBoolean("allowInsecure"));
+        check(host.equals(stream.getJSONObject("tlsSettings").getString("serverName")));
+        check("none".equals(tun.getJSONObject("log").getString("logLevel")));
+        check(socks.getJSONArray("inbounds").length() == 1);
+        JSONObject local = socks.getJSONArray("inbounds").getJSONObject(0);
+        check("127.0.0.1".equals(local.getString("listen")) && local.getInt("port") == 30597);
+        check("socks".equals(local.getString("protocol")));
+        JSONObject opts = local.getJSONObject("settings");
+        check(!opts.getBoolean("udp") && "password".equals(opts.getString("auth")));
+        check("tester".equals(opts.getJSONArray("accounts").getJSONObject(0).getString("user")));
+        check("probe-pass".equals(opts.getJSONArray("accounts").getJSONObject(0).getString("pass")));
+        if (dir != null) {
+            Files.write(Paths.get(dir, name + "-tun.json"), tunJson.getBytes(StandardCharsets.UTF_8));
+            Files.write(Paths.get(dir, name + "-probe.json"), socksJson.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void guest(String[] hosts, String[] links, String dir) throws Exception {
+        String guest = raw(hosts[0]).replace("24443", "10443").replace("ARGOS VPS2 24h", "АРГОС Гость");
+        String gcm = wrap(guest);
+        String auto = wrap(guest.replace("aes-128-gcm", "auto"));
+        for (String uri : new String[] {gcm, auto, wrap(guest.replace("\"10443\"", "10443"))}) {
+            String[] imported = Profiles.parse("Гостевой ключ\n" + uri);
+            check(imported.length == 1 && imported[0].equals(uri));
+            check("VPS2 Гость".equals(Profiles.name(imported[0])));
+            // Both guest inputs must produce an explicit AES-GCM outbound on the guest port.
+            checkConfig(imported[0], hosts[0], 10443, uri.equals(auto) ? dir : null, "VPS2-guest");
+        }
+        for (String bad : new String[] {
+                raw(hosts[1]).replace("24443", "10443"),
+                raw(hosts[2]).replace("24443", "10443"),
+                raw(hosts[0]).replace("aes-128-gcm", "auto"),
+                guest.replace("10443", "10444"), guest.replace("10443", "443"),
+                guest.replace("aes-128-gcm", "none"), guest.replace("tcp", "ws"),
+                guest.replace("\"sni\":\"" + hosts[0], "\"sni\":\"" + hosts[1]),
+                guest.replace("\"tls\":\"tls\"", "\"tls\":\"\""),
+                guest.replace(ID, ID.replace("-4cde-", "-1cde-")),
+                guest.replace("{", "{\"allowInsecure\":true,"),
+                guest.replace("{", "{\"port\":24443,")
+        }) reject(() -> Profiles.parse(wrap(bad)));
+        reject(() -> Profiles.parse(auto + "\n" + gcm));
+        for (String link : links) {
+            reject(() -> Profiles.parse(link + "\n" + gcm));
+            reject(() -> Profiles.parse(auto + "\n" + link));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        String dir = args.length == 1 ? args[0] : null;
         String[] hosts = {"162.35.34.118", "vpn-blr1.argosssss.win", "vpn-lc1.argosssss.win"};
         String[] labels = {"VPS2", "BLR1", "LC1"};
         String[] links = {wrap(raw(hosts[0])), wrap(raw(hosts[1])), wrap(raw(hosts[2]))};
@@ -46,44 +116,10 @@ public final class TestProfiles {
             check(links[i].equals(uri));
             check(labels[i].equals(Profiles.name(uri)));
             check(Profiles.parse(uri.replace("=", "")).length == 1);
-            String tunJson = Profiles.config(uri);
-            String socksJson = Profiles.probeConfig(uri, 30597, "tester", "probe-pass");
-            JSONObject tun = new JSONObject(tunJson);
-            JSONObject socks = new JSONObject(socksJson);
-            check(tun.getJSONArray("inbounds").length() == 1);
-            JSONObject in = tun.getJSONArray("inbounds").getJSONObject(0);
-            check(in.getString("protocol").equals("tun"));
-            check(in.getJSONObject("settings").getInt("mtu") == 1400);
-            check(!in.getJSONObject("settings").has("autoSystemRoutingTable"));
-            check(tun.getJSONArray("outbounds").length() == 1);
-            check(socks.getJSONArray("outbounds").toString().equals(tun.getJSONArray("outbounds").toString()));
-            JSONObject out = tun.getJSONArray("outbounds").getJSONObject(0);
-            check("vmess".equals(out.getString("protocol")));
-            JSONObject vmess = out.getJSONObject("settings");
-            check(hosts[i].equals(vmess.getString("address")));
-            check(vmess.getInt("port") == 24443);
-            check(vmess.getString("id").equals(ID));
-            check(vmess.getString("security").equals("aes-128-gcm"));
-            JSONObject stream = out.getJSONObject("streamSettings");
-            check("tcp".equals(stream.getString("network")));
-            check("tls".equals(stream.getString("security")));
-            check(!stream.getJSONObject("tlsSettings").optBoolean("allowInsecure"));
-            check(hosts[i].equals(stream.getJSONObject("tlsSettings").getString("serverName")));
-            check("none".equals(tun.getJSONObject("log").getString("logLevel")));
-            check(socks.getJSONArray("inbounds").length() == 1);
-            JSONObject local = socks.getJSONArray("inbounds").getJSONObject(0);
-            check("127.0.0.1".equals(local.getString("listen")) && local.getInt("port") == 30597);
-            check("socks".equals(local.getString("protocol")));
-            JSONObject opts = local.getJSONObject("settings");
-            check(!opts.getBoolean("udp") && "password".equals(opts.getString("auth")));
-            check("tester".equals(opts.getJSONArray("accounts").getJSONObject(0).getString("user")));
-            check("probe-pass".equals(opts.getJSONArray("accounts").getJSONObject(0).getString("pass")));
-            if (args.length == 1) {
-                Files.write(Paths.get(args[0], labels[i] + "-tun.json"), tunJson.getBytes(StandardCharsets.UTF_8));
-                Files.write(Paths.get(args[0], labels[i] + "-probe.json"), socksJson.getBytes(StandardCharsets.UTF_8));
-            }
+            checkConfig(uri, hosts[i], 24443, dir, labels[i]);
         }
         check(Profiles.parse(links[1] + " " + links[0]).length == 2);
+        guest(hosts, links, dir);
         String good = raw(hosts[1]);
         check(Profiles.parse(wrap(good.replace("\"24443\"", "24443"))).length == 1);
         for (String bad : new String[] {

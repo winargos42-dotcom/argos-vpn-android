@@ -66,7 +66,7 @@ final class Core implements AutoCloseable {
                 tls.getOutputStream().write(("GET /health HTTP/1.1\r\nHost: "+HEALTH+
                     "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 byte[] status=new byte[12];new DataInputStream(tls.getInputStream()).readFully(status);
-                require(new String(status,StandardCharsets.US_ASCII).matches("HTTP/1[.]([01]) [1-5][0-9]{2}"));
+                require(new String(status,StandardCharsets.US_ASCII).matches("HTTP/1[.][01] 200"));
             }
         }
     }

@@ -138,6 +138,8 @@ vinstalled=yes
 adb shell wm dismiss-keyguard
 timeout 100 adb shell am instrument -w "$pkg/.PositiveCheck" | tee "$tmp/tunnel.log"
 grep -F 'INSTRUMENTATION_CODE: -1' "$tmp/tunnel.log"
+grep -F 'cycle1=HTTPS_AND_DISCONNECT_PASS' "$tmp/tunnel.log"
+grep -F 'cycle2=HTTPS_AND_DISCONNECT_PASS' "$tmp/tunnel.log"
 grep -F 'payload=SECOND_UID_GUEST_HTTPS_PASS' "$tmp/tunnel.log"
 grep -Fx PASS "$tmp/web/healthy"
 grep -Fx PASS "$tmp/web/probe"

@@ -75,30 +75,35 @@ public final class PositiveCheck extends Instrumentation {
             Intent open=new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             MainActivity a=(MainActivity)startActivitySync(open);
             waitForIdleSync();
-            runOnMainSync(a::toggle);
-            if(VpnService.prepare(c)!=null)approve();
-            stage="health";
-            for(int i=0;i<130&&!Tunnel.state.connected;i++)Thread.sleep(150);
-            require(Tunnel.state.connected && peer.isAlive() && tun());
-            stage="second-uid";
-            String nonce=UUID.randomUUID().toString().replace("-","");
-            Bundle res=c.getContentResolver().call(Uri.parse("content://win.argosssss.tunprobe"),"probe",nonce,null);
-            require(res!=null && ("ARGOS/"+nonce).equals(res.getString("reply")));
-            int uid=res.getInt("uid",-1);
-            require(uid>0 && uid!=android.os.Process.myUid() && Tunnel.state.connected && tun());
-            report.putString("roundtrip","SECOND_UID_HTTPS_OK");
-            stage="disconnect-button";
-            runOnMainSync(a::toggle);
-            for(int i=0;i<50&&(!Tunnel.state.idle()||tun());i++)Thread.sleep(150);
-            stage="return-to-idle";
-            require(Tunnel.state.idle());
-            stage="release-tun";
-            require(!tun());
+            for(int cycle=1;cycle<=2;cycle++){
+                stage="start-cycle-"+cycle;
+                runOnMainSync(a::toggle);
+                if(VpnService.prepare(c)!=null)approve();
+                stage="health";
+                for(int i=0;i<130&&!Tunnel.state.connected;i++)Thread.sleep(150);
+                require(Tunnel.state.connected && peer.isAlive() && tun());
+                stage="second-uid";
+                String nonce=UUID.randomUUID().toString().replace("-","");
+                Bundle res=c.getContentResolver().call(Uri.parse("content://win.argosssss.tunprobe"),"probe",nonce,null);
+                require(res!=null && ("ARGOS/"+nonce).equals(res.getString("reply")));
+                int uid=res.getInt("uid",-1);
+                require(uid>0 && uid!=android.os.Process.myUid() && Tunnel.state.connected && tun());
+                report.putString("roundtrip","SECOND_UID_HTTPS_OK");
+                stage="disconnect-button";
+                runOnMainSync(a::toggle);
+                for(int i=0;i<50&&(!Tunnel.state.idle()||tun());i++)Thread.sleep(150);
+                stage="return-to-idle";
+                require(Tunnel.state.idle());
+                stage="release-tun";
+                require(!tun());
+                report.putString("cycle"+cycle,"HTTPS_AND_DISCONNECT_PASS");
+                waitForIdleSync();
+            }
             report.putString("payload","SECOND_UID_GUEST_HTTPS_PASS");
             status=Activity.RESULT_OK;
         }catch(Throwable t){report.putString("failure",stage+" "+t.getClass().getSimpleName());}
         finally{
-            c.stopService(new Intent(c,Tunnel.class));
+            if(!Tunnel.state.idle())c.startService(new Intent(c,Tunnel.class).setAction(Tunnel.STOP));
             if(peer!=null)peer.destroyForcibly();
             try{vault.clear();}catch(Exception ignored){}
             finish(status,report);

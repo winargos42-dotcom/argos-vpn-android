@@ -43,6 +43,8 @@ public final class Profiles {
 
     public static String[] parse(String text) throws Exception {
         if (text == null || text.length() > 16384) throw invalid();
+        if (text.startsWith("\uFEFF")) text=text.substring(1);
+        text=text.replace('\u00a0',' ').replace('\u202f',' ');
         Map<Integer, String> nodes = new LinkedHashMap<>();
         Matcher matches = LINK.matcher(text);
         int start = 0;
@@ -86,6 +88,7 @@ public final class Profiles {
                 if (!("aid".equals(key) || "v".equals(key) || "port".equals(key))) throw invalid();
                 value = item.group(3);
             }
+            if ("id".equals(key)) value=value.toLowerCase(java.util.Locale.ROOT);
             if (fields.put(key, value) != null) throw invalid();
             pos = item.end();
             if ("}".equals(item.group(4))) break;

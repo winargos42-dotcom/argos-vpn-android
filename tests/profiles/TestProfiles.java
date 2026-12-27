@@ -75,6 +75,11 @@ public final class TestProfiles {
     private static void guest(String[] hosts, String[] links, String dir) throws Exception {
         String guest = raw(hosts[0]).replace("24443", "10443").replace("ARGOS VPS2 24h", "АРГОС Гость");
         String gcm = wrap(guest);
+        String capital = wrap(guest.replace(ID, ID.toUpperCase(java.util.Locale.ROOT)));
+        String[] copied = Profiles.parse("\uFEFFГостевой доступ\u00A0" + capital + "\u202F");
+        check(copied.length == 1 && Profiles.name(copied[0]).equals("VPS2 Гость"));
+        checkConfig(copied[0], hosts[0], 10443, null, "uppercase");
+
         String auto = wrap(guest.replace("aes-128-gcm", "auto"));
         for (String uri : new String[] {gcm, auto, wrap(guest.replace("\"10443\"", "10443"))}) {
             String[] imported = Profiles.parse("Гостевой ключ\n" + uri);

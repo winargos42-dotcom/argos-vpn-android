@@ -5,12 +5,18 @@ cd "$(dirname "$0")/../.."
 test "${GITHUB_ACTIONS:-}" = true
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 test -z "$(adb shell pm list packages win.argosssss.vpn | tr -d '\r')" || exit 1
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# The public APK is installed on its own first. release.sh verifies the
+# pinned SHA-256 and APK signature before allowing any device operation.
+url=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.0-alpha/ARGOS-VPN-0.1.0-alpha.apk
+curl -fsSL --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' \
+    "$url" -o "$tmp/release.apk"
+bash tests/device/release.sh "$tmp/release.apk"
 # Pairing uses the original profile allowlist and removes its test APK before
 # the independent tunnel test below builds a different, loopback-only APK.
 bash tests/device/pairing.sh
 test -z "$(adb shell pm list packages win.argosssss.vpn | tr -d '\r')" || exit 1
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 cp -R app licenses build.sh "$tmp/"
 cp tests/device/DeviceCheck.java "$tmp/app/src/main/java/win/argosssss/vpn/"
 export XRAY_CACHE="$PWD/../buildtools"

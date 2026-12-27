@@ -1,0 +1,134 @@
+package win.argosssss.vpn;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.net.VpnService;
+import android.os.*;
+import android.text.*;
+import android.view.*;
+import android.widget.*;
+
+public final class MainActivity extends Activity implements VpnScreen.Actions {
+    private VpnScreen screen;
+    private Vault vault;
+    private Pairing pairing;
+    private String[] nodes=new String[0];
+    private int choice;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private Tunnel.State last;
+    private final Runnable refresh=new Runnable(){
+        public void run(){ if (last!=Tunnel.state) draw(); ui.postDelayed(this,450); }
+    };
+    public void onCreate(Bundle b){
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        screen=new VpnScreen(this,this);
+        setContentView(screen.view());
+        vault=new Vault(this);
+        pairing=new Pairing(this,this::accept);
+        reload();
+    }
+    protected void onStart(){super.onStart();ui.post(refresh);}
+    protected void onStop(){ui.removeCallbacks(refresh);super.onStop();}
+    protected void onDestroy(){pairing.close();super.onDestroy();}
+    private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
+    private void reload(){
+        try{
+            String[] uris=vault.read();
+            String[] labels=new String[uris.length==0 ? 0 : uris.length+1];
+            if(uris.length>0) labels[0]="Автовыбор";
+            for(int i=0;i<uris.length;i++) labels[i+1]=Profiles.name(uris[i]);
+            nodes=labels;
+            choice=vault.choice(uris.length);
+        }catch(Exception e){
+            nodes=new String[0];choice=0;
+            toast("Не удалось открыть хранилище. Импортируйте ключи заново.");
+        }
+        draw();
+    }
+    private void draw(){
+        Tunnel.State s=Tunnel.state;last=s;
+        String detail=s.detail;
+        if(detail.isEmpty())detail=nodes.length==0 ? "Получите доступ через Telegram или вставьте ключи ARGOS." :
+            choice==0 ? "Выберем доступный сервер при подключении." : "Выбран сервер "+nodes[choice]+".";
+        screen.render(s.title,detail,s.connected,s.busy,nodes,choice);
+    }
+    public void selectNode(int index){
+        if(!Tunnel.state.idle() || index<0 || index>=nodes.length)return;
+        vault.select(index);choice=index;Tunnel.clearError();draw();
+    }
+    public void forget(){
+        if(!Tunnel.state.idle())return;
+        try{vault.clear();Tunnel.clearError();reload();}catch(Exception e){toast("Не удалось удалить ключи.");}
+    }
+    public void activate(){
+        if(!Tunnel.state.idle()){toast("Сначала отключите VPN.");return;}
+        pairing.start();
+    }
+    private void accept(String[] links){
+        if(!Tunnel.state.idle() || isFinishing() || isDestroyed())return;
+        if(nodes.length==0){save(links);return;}
+        new AlertDialog.Builder(this).setTitle("Заменить сохранённые ключи?")
+            .setMessage("Прежние ключи будут удалены с этого устройства.")
+            .setPositiveButton("Заменить",(d,w)->save(links)).setNegativeButton("Отмена",null).show();
+    }
+    private void save(String[] links){
+        if(!Tunnel.state.idle())return;
+        try{vault.save(links);Tunnel.clearError();reload();toast("Сохранено серверов — "+links.length);}
+        catch(Exception e){toast("Не удалось сохранить доступ в Android Keystore.");}
+    }
+    public void importKeys(){
+        if(!Tunnel.state.idle())return;
+        EditText field=new EditText(this);
+        field.setHint("vmess://…");
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16385)});
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_VARIATION_PASSWORD|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setMinLines(2);field.setMaxLines(5);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setSaveEnabled(false);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Ключи ARGOS")
+            .setMessage("Вставьте одну ссылку или всё сообщение с ключами от бота.")
+            .setView(field).setPositiveButton("Импортировать",null).setNegativeButton("Отмена",null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d->field.getText().clear());
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{
+                String[] links=Profiles.parse(field.getText().toString());
+                dialog.dismiss();accept(links);
+            }catch(Exception e){field.setError("Проверьте ключи ARGOS. Допустимо до трёх разных серверов.");}
+        });
+    }
+    public void toggle(){
+        if(Tunnel.state.busy)return;
+        if(Tunnel.state.connected){stopService(new Intent(this,Tunnel.class));return;}
+        if(nodes.length==0){importKeys();return;}
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
+            && !getPreferences(MODE_PRIVATE).getBoolean("asked",false)){
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked",true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);return;
+        }
+        consent();
+    }
+    public void onRequestPermissionsResult(int code,String[] p,int[] grants){
+        super.onRequestPermissionsResult(code,p,grants);
+        if(code==7)consent();
+    }
+    private void consent(){
+        try{
+            Intent i=VpnService.prepare(this);
+            if(i!=null)startActivityForResult(i,42);else connect();
+        }catch(Exception e){toast("Система не разрешила запуск VPN.");}
+    }
+    protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==42){if(result==RESULT_OK)connect();else toast("Разрешение на VPN не получено.");}
+    }
+    private void connect(){
+        if(!Tunnel.state.idle() || nodes.length==0)return;
+        try{startForegroundService(new Intent(this,Tunnel.class).setAction(Tunnel.START));}
+        catch(Exception e){toast("Android не разрешил запуск службы VPN.");}
+    }
+}

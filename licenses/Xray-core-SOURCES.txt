@@ -1,0 +1,24 @@
+ARGOS VPN includes Xray-core 26.12.22 for Android, distributed without
+modification as libxray.so. The APK contains the xray executable for
+arm64-v8a and x86_64 from the corresponding official release archives.
+
+Upstream project and contributors
+https://github.com/XTLS/Xray-core
+https://github.com/XTLS/Xray-core/graphs/contributors
+
+License
+Mozilla Public License, version 2.0. See Xray-core-MPL-2.0.txt.
+
+Corresponding source code
+https://github.com/XTLS/Xray-core/tree/v26.12.22
+https://github.com/XTLS/Xray-core/archive/refs/tags/v26.12.22.zip
+
+Release downloads, including checksums
+https://github.com/XTLS/Xray-core/releases/tag/v26.12.22
+
+SHA-256 of upstream release archives
+ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373  Xray-android-arm64-v8a.zip
+f64de50be70dbb916ffc1f780e1e69f633026be41939856c6e06039c8bc1d9c3  Xray-android-amd64.zip
+
+The archives also contain geosite.dat and geoip.dat. Neither data file is
+included in ARGOS VPN.

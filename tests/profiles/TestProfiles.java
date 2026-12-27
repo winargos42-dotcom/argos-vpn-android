@@ -1,0 +1,116 @@
+package win.argosssss.vpn;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.Base64;
+import org.json.JSONObject;
+
+/** JVM host checks. Only synthetic key material is used. */
+public final class TestProfiles {
+    private static final String ID = "01234567-89ab-4cde-8fed-0123456789ab";
+    private static int checked;
+    private static void check(boolean yes) {
+        checked++;
+        if (!yes) throw new AssertionError("Profile assertion " + checked);
+    }
+    private static String raw(String host) {
+        return "{\"v\":\"2\",\"ps\":\"ARGOS VPS2 24h\",\"add\":\"" + host +
+            "\",\"port\":\"24443\",\"id\":\"" + ID + "\",\"aid\":\"0\",\"scy\":\"aes-128-gcm\"," +
+            "\"net\":\"tcp\",\"type\":\"none\",\"host\":\"\",\"path\":\"\",\"tls\":\"tls\"," +
+            "\"sni\":\"" + host + "\",\"alpn\":\"\",\"fp\":\"\"}";
+    }
+    private static String wrap(String json) {
+        return "vmess://" + Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
+    }
+    private interface Call { void run() throws Exception; }
+    private static void reject(Call test) throws Exception {
+        try {
+            test.run();
+            throw new AssertionError("Invalid profile accepted, check " + (checked + 1));
+        } catch (IllegalArgumentException ex) {
+            String message = ex.getMessage();
+            check(!message.contains(ID) && !message.contains("vmess://") && ex.getCause() == null);
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        String[] hosts = {"162.35.34.118", "vpn-blr1.argosssss.win", "vpn-lc1.argosssss.win"};
+        String[] labels = {"VPS2", "BLR1", "LC1"};
+        String[] links = {wrap(raw(hosts[0])), wrap(raw(hosts[1])), wrap(raw(hosts[2]))};
+        String text = "ARGOS VPN — тест\r\nVPS2:\r\n" + links[0] +
+            "\n\nBLR1: `" + links[1] + "`\nLC1:\n" + links[2] + "\n";
+        String[] parsed = Profiles.parse(text);
+        check(parsed.length == 3);
+        for (int i = 0; i < 3; i++) {
+            String uri = parsed[i];
+            check(links[i].equals(uri));
+            check(labels[i].equals(Profiles.name(uri)));
+            check(Profiles.parse(uri.replace("=", "")).length == 1);
+            String tunJson = Profiles.config(uri);
+            String socksJson = Profiles.probeConfig(uri, 30597, "tester", "probe-pass");
+            JSONObject tun = new JSONObject(tunJson);
+            JSONObject socks = new JSONObject(socksJson);
+            check(tun.getJSONArray("inbounds").length() == 1);
+            JSONObject in = tun.getJSONArray("inbounds").getJSONObject(0);
+            check(in.getString("protocol").equals("tun"));
+            check(in.getJSONObject("settings").getInt("mtu") == 1400);
+            check(!in.getJSONObject("settings").has("autoSystemRoutingTable"));
+            check(tun.getJSONArray("outbounds").length() == 1);
+            check(socks.getJSONArray("outbounds").toString().equals(tun.getJSONArray("outbounds").toString()));
+            JSONObject out = tun.getJSONArray("outbounds").getJSONObject(0);
+            check("vmess".equals(out.getString("protocol")));
+            JSONObject vmess = out.getJSONObject("settings");
+            check(hosts[i].equals(vmess.getString("address")));
+            check(vmess.getInt("port") == 24443);
+            check(vmess.getString("id").equals(ID));
+            check(vmess.getString("security").equals("aes-128-gcm"));
+            JSONObject stream = out.getJSONObject("streamSettings");
+            check("tcp".equals(stream.getString("network")));
+            check("tls".equals(stream.getString("security")));
+            check(!stream.getJSONObject("tlsSettings").optBoolean("allowInsecure"));
+            check(hosts[i].equals(stream.getJSONObject("tlsSettings").getString("serverName")));
+            check("none".equals(tun.getJSONObject("log").getString("logLevel")));
+            check(socks.getJSONArray("inbounds").length() == 1);
+            JSONObject local = socks.getJSONArray("inbounds").getJSONObject(0);
+            check("127.0.0.1".equals(local.getString("listen")) && local.getInt("port") == 30597);
+            check("socks".equals(local.getString("protocol")));
+            JSONObject opts = local.getJSONObject("settings");
+            check(!opts.getBoolean("udp") && "password".equals(opts.getString("auth")));
+            check("tester".equals(opts.getJSONArray("accounts").getJSONObject(0).getString("user")));
+            check("probe-pass".equals(opts.getJSONArray("accounts").getJSONObject(0).getString("pass")));
+            if (args.length == 1) {
+                Files.write(Paths.get(args[0], labels[i] + "-tun.json"), tunJson.getBytes(StandardCharsets.UTF_8));
+                Files.write(Paths.get(args[0], labels[i] + "-probe.json"), socksJson.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        check(Profiles.parse(links[1] + " " + links[0]).length == 2);
+        String good = raw(hosts[1]);
+        check(Profiles.parse(wrap(good.replace("\"24443\"", "24443"))).length == 1);
+        for (String bad : new String[] {
+                good.replace("24443","443"), good.replace("aes-128-gcm","auto"),
+                good.replace("tcp","ws"), good.replace("\"tls\":\"tls\"", "\"tls\":\"\""),
+                good.replace("\"aid\":\"0\"", "\"aid\":\"2\""), good.replace(ID, "secret"),
+                good.replace("\"v\":\"2\"", "\"v\":\"3\""), good.replace("none","http"),
+                good.replace(hosts[1], "vpn-blr1.argosssss.win.example.org"),
+                good.replace("\"sni\":\"" + hosts[1], "\"sni\":\"" + hosts[0]),
+                good.replace("\"host\":\"\"", "\"host\":\"elsewhere\""),
+                good.replace("\"fp\":\"\"", "\"fp\":\"random\""),
+                good.replace("\"alpn\":\"\"", "\"alpn\":\"h2\""),
+                good.replace("\"path\":\"\"", "\"path\":\"abc\""),
+                good.replace("{","{\"allowInsecure\":true,"), good.replace("{","{\"v\":\"2\","),
+                good.replace("}",",}"), good + "{}", "{\"a\": []}", "null", ""
+        }) reject(() -> Profiles.parse(wrap(bad)));
+        for (String bad : new String[] {null, "", "vmess://!!!", "just text", "broken" + links[0],
+                links[0] + "#arg", links[0] + "\n" + links[0], "vmess://!\n" + links[0],
+                links[0] + " vmess://!", text + links[1], new String(new char[16385])}) {
+            reject(() -> Profiles.parse(bad));
+        }
+        reject(() -> Profiles.config(wrap(good + "{}")));
+        reject(() -> Profiles.name("vmess://abc!"));
+        reject(() -> Profiles.probeConfig(links[0], 0, "test", "secret"));
+        reject(() -> Profiles.probeConfig(links[0], 65536, "test", "secret"));
+        reject(() -> Profiles.probeConfig(links[0], 30597, "", "secret"));
+        reject(() -> Profiles.probeConfig(links[0], 30597, "test", null));
+        System.out.println("PASS: " + checked + " profile assertions");
+    }
+}

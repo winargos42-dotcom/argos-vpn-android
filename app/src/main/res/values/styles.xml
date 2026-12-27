@@ -1,0 +1,10 @@
+<resources>
+  <style name="Argos" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:fontFamily">sans</item>
+    <item name="android:windowBackground">#0a101a</item>
+    <item name="android:colorAccent">#64e4c4</item>
+    <item name="android:colorPrimary">#141e2e</item>
+    <item name="android:statusBarColor">#0a101a</item>
+    <item name="android:navigationBarColor">#0a101a</item>
+  </style>
+</resources>

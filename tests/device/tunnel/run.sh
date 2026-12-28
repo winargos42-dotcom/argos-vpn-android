@@ -99,7 +99,8 @@ edit(p,'"162.35.34.118"','"127.0.0.1"')
 anchor=json.dumps((web/'ca.pem').read_text().splitlines())
 edit(p,'JSONObject tls = new JSONObject().put("serverName", host);',
      'JSONObject tls = new JSONObject().put("serverName", host).put("disableSystemRoot",true).put("certificates",new JSONArray().put(new JSONObject().put("usage","verify").put("certificate",new JSONArray('+json.dumps(anchor)+'))));')
-edit(java/'Core.java','"vpn-app.argosssss.win"','"edge.argos.test"')
+edit(java/'HealthProbe.java','"vpn-app.argosssss.win"','"edge.argos.test"')
+edit(java/'HealthProbe.java','"www.cloudflare.com"','"edge.argos.test"')
 check='void check() throws Exception {'
 edit(java/'Core.java',check,check+'\n        PositiveCheck.beforeCheck();')
 edit(java/'Tunnel.java','HEALTH_INTERVAL=30, RETRY_INTERVAL=5','HEALTH_INTERVAL=2, RETRY_INTERVAL=1')
@@ -147,5 +148,6 @@ grep -F 'cancel=BUTTON_INTERRUPTED_CHECK_AND_RELEASED_TUN' "$tmp/tunnel.log"
 grep -F 'recovery=BUSY_TUN_AND_SECOND_UID_HTTPS_PASS' "$tmp/tunnel.log"
 grep -F 'payload=SECOND_UID_GUEST_HTTPS_PASS' "$tmp/tunnel.log"
 grep -Fx PASS "$tmp/web/healthy"
+grep -Fx PASS "$tmp/web/fallback"
 grep -Fx PASS "$tmp/web/probe"
 echo 'PASS second UID TUN HTTPS nonce round trip and teardown'

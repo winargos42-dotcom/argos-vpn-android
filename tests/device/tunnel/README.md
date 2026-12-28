@@ -9,3 +9,11 @@ The test copy uses a one-day local trust root, a local guest endpoint and an iso
 After two ordinary connect, HTTPS and disconnect cycles, the test holds a pending health check, clicks the enabled «Отменить» button, and requires worker interruption and TUN removal. On the next connection it injects two consecutive health check failures. The TUN must remain active with `busy=true` and `connected=false` during verification, the outage and recovery. The next real health check must succeed and a fresh HTTPS nonce must return to the companion UID before final teardown. The disposable APK shortens the periodic check and retry intervals to two seconds and one second respectively. Successful checks always use the loopback peer.
 
 Never publish these test APKs. Their embedded trust settings are only for this fixture.
+
+The device fixture now replies 503 to the first health request. Both destinations
+are redirected to edge.argos.test inside the test peer. The fallback uses
+/cdn-cgi/trace on that same local peer. A successful device run requires both
+the fallback marker and a later primary success. No public host is contacted.
+
+Run python3 tests/health/test_health.py from the repository root with a JDK,
+keytool and OpenSSL for the independent offline selection and local TLS tests.

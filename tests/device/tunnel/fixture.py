@@ -13,6 +13,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=='/health' and self.headers.get('Host')==HOST:
             result=b'OK'
             name='healthy'
+            if self.server.fail_once:
+                self.server.fail_once=False
+                return self.send_error(503)
+        elif self.path=='/cdn-cgi/trace' and self.headers.get('Host')==HOST:
+            result=b'OK'
+            name='fallback'
         elif re.fullmatch('/probe/[a-f0-9]{32}',self.path) and self.headers.get('Host')==TARGET:
             result=('ARGOS/'+self.path.rsplit('/',1)[1]).encode()
             name='probe'
@@ -111,5 +117,6 @@ if __name__=='__main__':
     parser.add_argument('--verify-linux',type=pathlib.Path)
     p=parser.parse_args()
     with create(p.directory) as web:
+        web.fail_once=not p.verify_linux
         if p.verify_linux:verify(p.verify_linux,p.directory,web)
         else:web.serve_forever()

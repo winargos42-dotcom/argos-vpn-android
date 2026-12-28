@@ -15,9 +15,10 @@ import java.util.regex.Pattern;
 public final class Profiles {
     private static final String SCHEME = "vmess://";
     private static final String[] HOSTS = {
-        "162.35.34.118", "vpn-blr1.argosssss.win", "vpn-lc1.argosssss.win"
+        "162.35.34.118", "vpn-blr1.argosssss.win", "vpn-lc1.argosssss.win",
+        "vpn-is1.argosssss.win"
     };
-    private static final String[] LABELS = {"VPS2", "BLR1", "LC1"};
+    private static final String[] LABELS = {"VPS2", "BLR1", "LC1", "IS1"};
     private static final Pattern LINK = Pattern.compile(
         "(?<!\\S)`?(vmess://[a-zA-Z0-9+/]{20,2048}={0,2})`?(?!\\S)");
     private static final Pattern UUID4 = Pattern.compile(
@@ -50,7 +51,7 @@ public final class Profiles {
         int start = 0;
         boolean guest = false;
         while (matches.find()) {
-            if (guest || text.indexOf(SCHEME, start) != matches.start(1) || nodes.size() >= 3)
+            if (guest || text.indexOf(SCHEME, start) != matches.start(1) || nodes.size() >= HOSTS.length)
                 throw invalid();
             String uri = matches.group(1);
             Profiles p = decode(uri);

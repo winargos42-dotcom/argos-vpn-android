@@ -104,11 +104,23 @@ public final class Tunnel extends VpnService {
                 try{
                     launchCore(link);
                     Core session=core;
+                    boolean retriedStart=false;
                     for(int i=0;;i++){
                         Thread.sleep(150);running();
                         if(!alive())throw new IOException();
                         try{session.check();break;}
                         catch(ConnectException e){if(i>=18)throw e;}
+                        catch(IOException e){
+                            // A manual selection has no next node. Allow one fresh HTTPS
+                            // probe through this same core, retaining the VPN and its routes.
+                            if(everUp || count!=1 || retriedStart || !alive()
+                                    || e instanceof javax.net.ssl.SSLException)throw e;
+                            running();
+                            retriedStart=true;
+                            update("Повторяем подключение",label+" не ответил. Ещё одна попытка…",false,true);
+                            Thread.sleep(1500);
+                            running();
+                        }
                         finally{if(alive() && i>=2)started=true;}
                     }
                     running();
@@ -141,7 +153,9 @@ public final class Tunnel extends VpnService {
                 running();
                 if(failed>=count){
                     if(!everUp){
-                        failure=started?"Сервер не ответил. Проверьте сеть и срок действия ключей.":"Не удалось запустить ядро Xray на этом устройстве.";
+                        failure=!started?"Не удалось запустить ядро Xray на этом устройстве.":
+                            count==1 && links.length>1?label+" не ответил. Выберите другой сервер или «Автовыбор».":
+                            "Сервер не ответил. Проверьте сеть и срок действия ключей.";
                         break;
                     }
                     update("Нет связи","Трафик приостановлен. Повтор через 10 с.",false,true);

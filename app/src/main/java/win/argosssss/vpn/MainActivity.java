@@ -90,7 +90,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         field.setSaveEnabled(false);
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Ключи ARGOS")
-            .setMessage("Вставьте гостевой ключ VPS2 отдельно или до трёх ключей из кабинета. Порт менять не нужно.")
+            .setMessage("Вставьте гостевой ключ VPS2 отдельно или до четырёх ключей из кабинета. Порт менять не нужно.")
             .setView(field).setPositiveButton("Импортировать",null).setNegativeButton("Отмена",null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(d->field.getText().clear());

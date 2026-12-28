@@ -220,15 +220,22 @@ public final class Pairing {
 
     private static String[] profiles(JSONObject response, long now) throws Exception {
         if (response.getLong("expires_at") <= now) throw new IOException();
+        // Keep the original three entries intact for legacy Android releases.
         JSONArray keys = response.getJSONArray("keys");
         if (keys.length() != 3) throw new IOException();
-        String[] result = Profiles.parse(keys.getString(0) + "\n"
-                + keys.getString(1) + "\n" + keys.getString(2));
-        if (result.length != 3) throw new IOException();
-        String[] nodes = {"VPS2", "BLR1", "LC1"};
+        JSONArray extra = response.has("extra_keys") ? response.getJSONArray("extra_keys") : new JSONArray();
+        if (extra.length() > 1) throw new IOException();
+        String[] supplied = new String[keys.length() + extra.length()];
+        for (int i = 0; i < supplied.length; i++) {
+            Object value = i < keys.length() ? keys.get(i) : extra.get(i - keys.length());
+            if (!(value instanceof String)) throw new IOException();
+            supplied[i] = (String) value;
+        }
+        String[] result = Profiles.parse(String.join("\n", supplied));
+        if (!Arrays.equals(result, supplied)) throw new IOException();
+        String[] nodes = {"VPS2", "BLR1", "LC1", "IS1"};
         for (int i = 0; i < result.length; i++) {
-            if (!result[i].equals(keys.get(i)) || !nodes[i].equals(Profiles.name(result[i])))
-                throw new IOException();
+            if (!nodes[i].equals(Profiles.name(result[i]))) throw new IOException();
         }
         return result;
     }
@@ -258,6 +265,7 @@ public final class Pairing {
             http.setDoOutput(true);
             http.setRequestProperty("Content-Type", "application/json");
             http.setRequestProperty("Accept", "application/json");
+            if ("exchange".equals(operation)) http.setRequestProperty("X-Argos-Extra-Node", "is1");
             http.setFixedLengthStreamingMode(raw.length);
             try (OutputStream stream = http.getOutputStream()) {
                 stream.write(raw);

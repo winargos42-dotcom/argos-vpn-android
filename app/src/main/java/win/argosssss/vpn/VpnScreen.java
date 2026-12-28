@@ -27,6 +27,7 @@ import java.util.Arrays;
 public final class VpnScreen {
     public interface Actions {
         void toggle();
+        void cancel();
         void importKeys();
         void activate();
         void selectNode(int index);
@@ -35,6 +36,7 @@ public final class VpnScreen {
 
     private static final int BG = 0xff0a101a, TILE = 0xff141e2e, WHITE = 0xfff3f7ff;
     private static final int SUB = 0xffaebed3, BLUE = 0xff84bbff, MINT = 0xff64e4c4;
+    private static final int AMBER = 0xffffc46b;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private final Activity host;
@@ -105,7 +107,7 @@ public final class VpnScreen {
         dial = new Dial();
         face.addView(dial, new FrameLayout.LayoutParams(MATCH, MATCH));
         spinner = new ProgressBar(host);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(BLUE));
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(AMBER));
         spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         face.addView(spinner, new FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER));
         toggle.addView(face, MATCH, dp(214));
@@ -114,7 +116,8 @@ public final class VpnScreen {
         toggleLabel.setPadding(dp(8), 0, dp(8), dp(12));
         toggle.addView(toggleLabel, MATCH, WRAP);
         toggle.setOnClickListener(v -> {
-            if (!running && names.length == 0) this.actions.importKeys();
+            if (running) this.actions.cancel();
+            else if (names.length == 0) this.actions.importKeys();
             else this.actions.toggle();
         });
         page.addView(toggle, MATCH, WRAP);
@@ -155,24 +158,23 @@ public final class VpnScreen {
                 && (busy || connected || !Arrays.equals(names, next))) popup.dismiss();
         names = next;
         choice = selected >= 0 && selected < names.length ? selected : -1;
-        running = connected;
+        running = connected || busy;
         boolean empty = names.length == 0;
-        boolean mutable = !busy && !connected;
-        int accent = connected && !busy ? MINT : BLUE;
+        boolean mutable = !running;
+        int accent = busy ? AMBER : connected ? MINT : BLUE;
         String fallback = busy ? "Подождите…" : connected ? "Подключено"
                 : empty ? "Добавьте ключ" : "Не подключено";
         statusLabel.setText(blank(status) ? fallback : status);
-        statusLabel.setTextColor(connected && !busy ? MINT : WHITE);
+        statusLabel.setTextColor(running ? accent : WHITE);
         detailLabel.setText(detail);
         detailLabel.setVisibility(blank(detail) ? View.GONE : View.VISIBLE);
-        String action = busy ? "Подождите…" : connected ? "Отключить"
+        String action = busy ? "Отменить" : connected ? "Отключить"
                 : empty ? "Импорт ключей" : "Подключить";
         toggleLabel.setText(action);
-        toggleLabel.setTextColor(busy ? SUB : accent);
+        toggleLabel.setTextColor(accent);
         toggle.setContentDescription(action);
-        toggle.setEnabled(!busy);
         spinner.setVisibility(busy ? View.VISIBLE : View.GONE);
-        dial.update(accent, empty && !connected, busy);
+        dial.update(accent, empty && mutable, busy);
 
         remove.setVisibility(!empty && mutable ? View.VISIBLE : View.GONE);
         importer.setVisibility(!empty && mutable ? View.VISIBLE : View.GONE);

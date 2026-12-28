@@ -3,6 +3,8 @@ import android.app.*;
 import android.content.*;
 import android.net.*;
 import android.os.*;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.*;
 import java.net.*;
@@ -11,12 +13,92 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /** Test-only. Installed alongside the independently sandboxed HTTPS requester. */
 public final class PositiveCheck extends Instrumentation {
     private String stage="init";
     @Override public void onCreate(Bundle b){super.onCreate(b);start();}
     private static void require(boolean ok){if(!ok)throw new AssertionError();}
+    // Only the disposable copy of Core.check calls this gate. A successful
+    // check must always go through the actual VMess and HTTPS fixture.
+    private static volatile boolean gated;
+    private static final Semaphore entered=new Semaphore(0),resumeCheck=new Semaphore(0),interrupted=new Semaphore(0);
+    static void beforeCheck() throws Exception {
+        if(!gated)return;
+        entered.release();
+        try{
+            if(!resumeCheck.tryAcquire(20,TimeUnit.SECONDS))throw new IOException("test timeout");
+        }catch(InterruptedException e){interrupted.release();throw e;}
+        if(gated)throw new IOException("test outage");
+    }
+    private static boolean clickCancel(View v){
+        if(v.isShown() && v.isEnabled() && v.isClickable() && "Отменить".equals(v.getContentDescription()))
+            return v.performClick();
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++)if(clickCancel(group.getChildAt(i)))return true;
+        }
+        return false;
+    }
+    private void busy(String title) throws Exception {
+        stage="state-"+title;
+        for(int i=0;i<80 && !title.equals(Tunnel.state.title);i++)Thread.sleep(100);
+        Tunnel.State s=Tunnel.state;
+        require(title.equals(s.title) && s.busy && !s.connected && !s.idle() && tun());
+    }
+    private void stopped() throws Exception {
+        for(int i=0;i<50&&(!Tunnel.state.idle()||tun());i++)Thread.sleep(150);
+        require(Tunnel.state.idle() && Tunnel.state.title.isEmpty() && !tun());
+        waitForIdleSync();
+    }
+    private void cancelStart(MainActivity a) throws Exception {
+        stage="start-pending";
+        gated=true;
+        runOnMainSync(a::toggle);
+        require(entered.tryAcquire(10,TimeUnit.SECONDS));
+        busy("Подключаемся");
+        stage="cancel-button";
+        boolean[] clicked={false};
+        for(int i=0;i<50 && !clicked[0];i++){
+            runOnMainSync(()->clicked[0]=clickCancel(a.getWindow().getDecorView()));
+            if(!clicked[0])Thread.sleep(100);
+        }
+        require(clicked[0] && interrupted.tryAcquire(5,TimeUnit.SECONDS));
+        stopped();
+        gated=false;
+    }
+    private void outage(MainActivity a) throws Exception {
+        stage="start-before-outage";
+        runOnMainSync(a::toggle);
+        for(int i=0;i<130&&!Tunnel.state.connected;i++)Thread.sleep(150);
+        require(Tunnel.state.connected && !Tunnel.state.busy && tun());
+        stage="first-failure";
+        gated=true;
+        require(entered.tryAcquire(15,TimeUnit.SECONDS));
+        resumeCheck.release();
+        stage="second-failure";
+        require(entered.tryAcquire(10,TimeUnit.SECONDS));
+        busy("Проверяем связь");
+        resumeCheck.release();
+        busy("Нет связи");
+        stage="retry-check";
+        require(entered.tryAcquire(20,TimeUnit.SECONDS));
+        busy("Восстановление связи");
+        gated=false;
+        resumeCheck.release();
+        stage="recovered";
+        for(int i=0;i<130&&!Tunnel.state.connected;i++)Thread.sleep(150);
+        require(Tunnel.state.connected && !Tunnel.state.busy && tun());
+    }
+    private void secondUid(Context c) throws Exception {
+        String nonce=UUID.randomUUID().toString().replace("-","");
+        Bundle res=c.getContentResolver().call(Uri.parse("content://win.argosssss.tunprobe"),"probe",nonce,null);
+        require(res!=null && ("ARGOS/"+nonce).equals(res.getString("reply")));
+        int uid=res.getInt("uid",-1);
+        require(uid>0 && uid!=android.os.Process.myUid() && Tunnel.state.connected && tun());
+    }
     private void approve() throws Exception {
         UiAutomation ui=getUiAutomation();
         for(int i=0;i<65;i++){
@@ -83,11 +165,7 @@ public final class PositiveCheck extends Instrumentation {
                 for(int i=0;i<130&&!Tunnel.state.connected;i++)Thread.sleep(150);
                 require(Tunnel.state.connected && peer.isAlive() && tun());
                 stage="second-uid";
-                String nonce=UUID.randomUUID().toString().replace("-","");
-                Bundle res=c.getContentResolver().call(Uri.parse("content://win.argosssss.tunprobe"),"probe",nonce,null);
-                require(res!=null && ("ARGOS/"+nonce).equals(res.getString("reply")));
-                int uid=res.getInt("uid",-1);
-                require(uid>0 && uid!=android.os.Process.myUid() && Tunnel.state.connected && tun());
+                secondUid(c);
                 report.putString("roundtrip","SECOND_UID_HTTPS_OK");
                 stage="disconnect-button";
                 runOnMainSync(a::toggle);
@@ -99,6 +177,15 @@ public final class PositiveCheck extends Instrumentation {
                 report.putString("cycle"+cycle,"HTTPS_AND_DISCONNECT_PASS");
                 waitForIdleSync();
             }
+            cancelStart(a);
+            report.putString("cancel","BUTTON_INTERRUPTED_CHECK_AND_RELEASED_TUN");
+            outage(a);
+            stage="second-uid-after-recovery";
+            secondUid(c);
+            stage="disconnect-after-recovery";
+            runOnMainSync(a::toggle);
+            stopped();
+            report.putString("recovery","BUSY_TUN_AND_SECOND_UID_HTTPS_PASS");
             report.putString("payload","SECOND_UID_GUEST_HTTPS_PASS");
             status=Activity.RESULT_OK;
         }catch(Throwable t){report.putString("failure",stage+" "+t.getClass().getSimpleName());}

@@ -102,14 +102,14 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
             }catch(Exception e){field.setError("Нужна полная ссылка VMess. Гостевой ключ на порту 10443 импортируйте отдельно.");}
         });
     }
+    public void cancel(){
+        // A delayed tap on Cancel must not restart a just-finished session.
+        if(Tunnel.state.idle()){draw();return;}
+        // Android can keep an active VpnService bound after stopService().
+        startService(new Intent(this,Tunnel.class).setAction(Tunnel.STOP));
+    }
     public void toggle(){
-        if(Tunnel.state.busy)return;
-        if(Tunnel.state.connected){
-            // Android can keep an active VpnService bound after stopService().
-            // Use the same explicit shutdown path as the notification action.
-            startService(new Intent(this,Tunnel.class).setAction(Tunnel.STOP));
-            return;
-        }
+        if(!Tunnel.state.idle()){cancel();return;}
         if(nodes.length==0){importKeys();return;}
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
             && !getPreferences(MODE_PRIVATE).getBoolean("asked",false)){

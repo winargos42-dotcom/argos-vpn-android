@@ -11,8 +11,11 @@ public final class Tunnel extends VpnService {
     static final String START="win.argosssss.vpn.START";
     static final String STOP="win.argosssss.vpn.STOP";
     private static final String CHANNEL="argos.vpn";
+    private static final int HEALTH_INTERVAL=30, RETRY_INTERVAL=5;
     static final class State {
         final String title,detail;
+        // connected requires a successful probe. busy still owns the session,
+        // even while Xray is being replaced and the TUN is holding traffic.
         final boolean connected,busy;
         State(String t,String d,boolean c,boolean b){title=t;detail=d;connected=c;busy=b;}
         boolean idle(){return !connected&&!busy;}
@@ -97,7 +100,7 @@ public final class Tunnel extends VpnService {
                 running();
                 String link=links[(first+next)%links.length];
                 String label=Profiles.name(link);
-                update(everUp?"Восстановление связи":"Подключаемся","Проверяем "+label,everUp,!everUp);
+                update(everUp?"Восстановление связи":"Подключаемся","Проверяем "+label,false,true);
                 try{
                     launchCore(link);
                     Core session=core;
@@ -112,16 +115,24 @@ public final class Tunnel extends VpnService {
                     if(!alive())throw new IOException();
                     everUp=true;failed=0;
                     update("Подключено",label+"  ·  VMess + TLS",true,false);
-                    int misses=0;
-                    for(int tick=1;;tick++){
+                    boolean retry=false;
+                    int remaining=HEALTH_INTERVAL;
+                    for(;;){
                         Thread.sleep(1000);running();
                         if(!alive())throw new IOException();
-                        if(tick%30==0){
-                            try{session.check();if(misses>0)update("Подключено",label+"  ·  VMess + TLS",true,false);misses=0;}
-                            catch(IOException e){
-                                if(++misses>=2)throw e;
-                                update("Проверяем связь",label+" временно не отвечает",true,false);
-                            }
+                        if(--remaining>0)continue;
+                        try{
+                            session.check();
+                            running();
+                            if(!alive())throw new IOException();
+                            if(retry)update("Подключено",label+"  ·  VMess + TLS",true,false);
+                            retry=false;
+                            remaining=HEALTH_INTERVAL;
+                        }catch(IOException e){
+                            if(retry || !alive())throw e;
+                            retry=true;
+                            remaining=RETRY_INTERVAL;
+                            update("Проверяем связь",label+" временно не отвечает",false,true);
                         }
                     }
                 }catch(InterruptedException e){throw e;}
@@ -133,7 +144,7 @@ public final class Tunnel extends VpnService {
                         failure=started?"Сервер не ответил. Проверьте сеть и срок действия ключей.":"Не удалось запустить ядро Xray на этом устройстве.";
                         break;
                     }
-                    update("Нет связи","Трафик приостановлен. Повтор через 10 с.",true,false);
+                    update("Нет связи","Трафик приостановлен. Повтор через 10 с.",false,true);
                     Thread.sleep(10000);failed=0;
                 }
             }

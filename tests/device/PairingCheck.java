@@ -165,11 +165,33 @@ public final class PairingCheck extends Instrumentation {
         require(!store.containsAlias((String) field(Vault.class, null, "ALIAS")));
     }
 
+    private void extended(MainActivity activity, Vault vault, SharedPreferences prefs) throws Exception {
+        stage = "clean-extended-install";
+        require(vault.read().length == 0);
+        begin(activity);
+        await("extended-selection", () -> dialog(activity) == null && selected(activity, "Автовыбор"));
+        stage = "check-extended-profiles";
+        String[] links = vault.read();
+        String[] nodes = {"VPS2", "BLR1", "LC1", "IS1"};
+        require(links.length == 12 && vault.choice(12) == 0);
+        for (int i = 0; i < 4; i++) {
+            require(nodes[i].equals(Profiles.name(links[i])));
+            require((nodes[i] + " · H2").equals(Profiles.name(links[4 + 2*i])));
+            require((nodes[i] + " · H3").equals(Profiles.name(links[5 + 2*i])));
+        }
+        onUi(() -> { activity.selectNode(12); return null; });
+        await("select-is1-h3", () -> selected(activity, "IS1 · H3"));
+        String encrypted = prefs.getString("profiles", "");
+        require(encrypted.contains(".") && !encrypted.contains("vmess://") && vault.choice(12) == 12);
+        onUi(() -> { activity.forget(); return null; });
+        require(vault.read().length == 0 && prefs.getAll().isEmpty());
+    }
+
     @Override public void onStart() {
         Bundle report = new Bundle();
         int result = Activity.RESULT_CANCELED;
         try {
-            require("enroll".equals(phase) || "reopen".equals(phase));
+            require("enroll".equals(phase) || "reopen".equals(phase) || "extended".equals(phase));
             checkFixture();
             Context context = getTargetContext();
             Vault vault = new Vault(context);
@@ -179,11 +201,12 @@ public final class PairingCheck extends Instrumentation {
                     new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
             if ("enroll".equals(phase)) enroll(activity, vault, prefs);
-            else reopen(activity, vault, prefs);
+            else if ("reopen".equals(phase)) reopen(activity, vault, prefs);
+            else extended(activity, vault, prefs);
             stage = "idle";
             require(Tunnel.state.idle());
             runOnMainSync(activity::finish);
-            report.putString("pairing", "enroll".equals(phase) ? "ENROLL_PASS" : "REOPEN_PASS");
+            report.putString("pairing", phase.toUpperCase(java.util.Locale.ROOT) + "_PASS");
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {
             // Do not emit exception text, URLs, dialog contents or profiles.

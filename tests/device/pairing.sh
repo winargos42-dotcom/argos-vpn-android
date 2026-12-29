@@ -109,10 +109,10 @@ PY
 timeout -k 5 330 adb install --no-streaming -g "$tmp/project/out/ARGOS-VPN-0.1.7-alpha.apk"
 installed=yes
 adb shell wm dismiss-keyguard
-for phase in enroll reopen; do
+for phase in enroll reopen extended; do
     timeout 110 adb shell am instrument -w -e phase "$phase" "$pkg/.PairingCheck" | tee "$tmp/result"
     grep -Fq 'INSTRUMENTATION_CODE: -1' "$tmp/result"
     grep -Fq "pairing=${phase^^}_PASS" "$tmp/result"
     adb shell am force-stop "$pkg"
 done
-grep -Fx 'PASS active=200,202,200 replay=410 revoked=200,202,403 revoked_replay=410 same_verifier=true key_reads=3' "$tmp/state/pass"
+grep -Fx 'PASS active=200,202,200 replay=410 revoked=200,202,403 revoked_replay=410 same_verifier=true extended=12 key_reads=9' "$tmp/state/pass"

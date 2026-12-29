@@ -95,6 +95,8 @@ public final class TestPairing {
     }
 
     public static void main(String[] args) throws Exception {
+        boolean full = args.length == 1 && "--extended".equals(args[0]);
+        require(full || args.length == 0, "Unexpected pairing test argument");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         Method encode = method("base64", byte[].class);
         Method validLink = method("validLink", String.class, String.class);
@@ -119,18 +121,35 @@ public final class TestPairing {
         JSONObject response = new JSONObject(in.readLine());
         long now = System.currentTimeMillis() / 1000;
         String[] links = (String[]) parser.invoke(null, response, now);
-        String[] names = {"VPS2", "BLR1", "LC1"};
-        require(links.length == names.length, "Incomplete pairing response");
+        String[] names = {"VPS2", "BLR1", "LC1", "IS1"};
+        require(links.length == (full ? 12 : 3), "Incomplete pairing response");
+        if (full) {
+            require(response.getJSONArray("extra_keys").length() == 1, "Wrong IS1 count");
+            require(response.getJSONArray("transport_keys").length() == 8, "Wrong XHTTP count");
+        }
         // The same newline round trip is used by Vault.save and Vault.read.
         require(Arrays.equals(links, Profiles.parse(String.join("\n", links))), "Vault payload changed");
         for (int i = 0; i < links.length; i++) {
-            require(names[i].equals(Profiles.name(links[i])), "Wrong node");
-            require(links[i].equals(response.getJSONArray("keys").getString(i)), "Key changed");
+            boolean transport = i >= names.length;
+            String alpn = i % 2 == 0 ? "h2" : "h3";
+            String expected = transport ? names[(i - names.length) / 2] + (i % 2 == 0 ? " · H2" : " · H3")
+                                        : names[i];
+            require(expected.equals(Profiles.name(links[i])), "Wrong node or transport order");
+            String field = i < 3 ? "keys" : transport ? "transport_keys" : "extra_keys";
+            int index = i < 3 ? i : transport ? i - names.length : 0;
+            require(links[i].equals(response.getJSONArray(field).getString(index)), "Key changed");
             JSONObject out = new JSONObject(Profiles.config(links[i])).getJSONArray("outbounds").getJSONObject(0);
             require("vmess".equals(out.getString("protocol")), "Unexpected tunnel protocol");
-            require("tls".equals(out.getJSONObject("streamSettings").getString("security")), "TLS required");
+            JSONObject stream = out.getJSONObject("streamSettings");
+            require("tls".equals(stream.getString("security")), "TLS required");
+            require((transport ? "xhttp" : "tcp").equals(stream.getString("network")), "Wrong network");
+            require(out.getJSONObject("settings").getInt("port") == (transport ? 443 : 24443), "Wrong port");
+            if (transport) {
+                JSONArray protocols = stream.getJSONObject("tlsSettings").getJSONArray("alpn");
+                require(protocols.length() == 1 && alpn.equals(protocols.getString(0)), "Wrong ALPN");
+            }
         }
-        extended(parser, response, now, links);
+        if (!full) extended(parser, response, now, links);
         reject(parser, response, response.getLong("expires_at"));
         reject(parser, response.put("keys", new JSONArray().put(links[0]).put(links[1])), now);
         reject(parser, response.put("keys", new JSONArray().put(links[0]).put(links[0]).put(links[2])), now);

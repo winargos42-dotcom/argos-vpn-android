@@ -276,7 +276,10 @@ public final class Pairing {
             http.setDoOutput(true);
             http.setRequestProperty("Content-Type", "application/json");
             http.setRequestProperty("Accept", "application/json");
-            if ("exchange".equals(operation)) http.setRequestProperty("X-Argos-Extra-Node", "is1");
+            if ("exchange".equals(operation)) {
+                http.setRequestProperty("X-Argos-Extra-Node", "is1");
+                http.setRequestProperty("X-Argos-Transports", "xhttp-v1");
+            }
             http.setFixedLengthStreamingMode(raw.length);
             try (OutputStream stream = http.getOutputStream()) {
                 stream.write(raw);

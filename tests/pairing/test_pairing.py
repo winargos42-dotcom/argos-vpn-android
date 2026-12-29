@@ -25,6 +25,7 @@ from android_activation import APPROVED, PROMPT, Activation
 
 
 HOSTS = {"vps2": "162.35.34.118", "blr1": "vpn-blr1.argosssss.win", "lc1": "vpn-lc1.argosssss.win"}
+ALL_HOSTS = {**HOSTS, "is1": "vpn-is1.argosssss.win"}
 UID = 123
 
 
@@ -33,10 +34,21 @@ def require(ok, message):
         raise AssertionError(message)
 
 
+def tcp_profile(node):
+    host = ALL_HOSTS[node]
+    profile = {"v": "2", "ps": f"ARGOS {node.upper()} 24h", "add": host, "port": "24443",
+               "id": str(uuid.uuid4()), "aid": "0", "scy": "aes-128-gcm", "net": "tcp",
+               "type": "none", "host": "", "path": "", "tls": "tls", "sni": host,
+               "alpn": "", "fp": ""}
+    raw = json.dumps(profile, separators=(",", ":")).encode()
+    return "vmess://" + base64.b64encode(raw).decode("ascii")
+
+
 class SyntheticTrial:
     def __init__(self):
         self.until = int(time.time()) + 600
         self.calls = []
+        self.keys = {node: tcp_profile(node) for node in HOSTS}
 
     def status(self, uid):
         return {"active": uid == UID, "until": self.until, "nodes": list(HOSTS)}
@@ -44,13 +56,39 @@ class SyntheticTrial:
     def key(self, uid, node):
         require(uid == UID, "Unexpected user")
         self.calls.append(node)
-        host = HOSTS[node]
-        profile = {"v": "2", "ps": f"ARGOS {node.upper()} 24h", "add": host, "port": "24443",
-                   "id": str(uuid.uuid4()), "aid": "0", "scy": "aes-128-gcm", "net": "tcp",
-                   "type": "none", "host": "", "path": "", "tls": "tls", "sni": host,
-                   "alpn": "", "fp": ""}
-        raw = json.dumps(profile, separators=(",", ":")).encode()
-        return "vmess://" + base64.b64encode(raw).decode("ascii")
+        return self.keys[node]
+
+
+class SyntheticExtensions:
+    """Local IS1 issuer and transport lookup. The production adapter builds the XHTTP links."""
+    def __init__(self, trial):
+        self.trial = trial
+        self.is1 = tcp_profile("is1")
+        self.issues = 0
+        self.calls = []
+        self.ids = {(node, alpn): str(uuid.uuid4()) for node in ALL_HOSTS for alpn in ("h2", "h3")}
+
+    def issue(self, uid, keys, until):
+        self.issues += 1
+        require(uid == UID and until == self.trial.until, "Unexpected IS1 grant")
+        require(list(keys) == list(self.trial.keys.values()), "Wrong base profiles supplied to IS1")
+        return self.is1
+
+    def issued(self, uid, node, alpn, until):
+        self.calls.append((node, alpn))
+        require(uid == UID and until == self.trial.until, "Unexpected transport grant")
+        return self.ids.get((node, alpn))
+
+    def verify(self, body):
+        require(self.issues == 1 and body["extra_keys"] == [self.is1], "Wrong IS1 issue count or key")
+        require(self.calls == list(self.ids), "Wrong transport lookup order or count")
+        require(len(body["transport_keys"]) == len(self.ids), "Incomplete transport response")
+        for link, ((node, alpn), expected_id) in zip(body["transport_keys"], self.ids.items()):
+            require(link.startswith("vmess://"), "Unexpected transport scheme")
+            profile = json.loads(base64.b64decode(link[8:], validate=True))
+            require(profile["add"] == profile["sni"] == ALL_HOSTS[node], "Wrong transport endpoint")
+            require(profile["net"] == "xhttp" and profile["alpn"] == alpn, "Wrong transport order")
+            require(profile["id"] == expected_id, "Transport ID does not match its grant")
 
 
 def message(text):
@@ -72,23 +110,35 @@ def request_body(client):
     return line[:-1]
 
 
-def round_trip(client, db):
+def round_trip(client, db, extended=False):
     trial = SyntheticTrial()
-    service = Activation(db, trial, "ExampleBot")
+    if extended:
+        extensions = SyntheticExtensions(trial)
+        service = Activation(db, trial, "ExampleBot", is1=extensions, transport_provider=extensions)
+        options = {"want_is1": True, "want_transports": True}
+    else:
+        service = Activation(db, trial, "ExampleBot")
+        options = {}
     status, ticket = service.post("/api/android/start", request_body(client))
     require(status == 200, "Java challenge rejected")
     send(client, ticket)
     request = request_body(client)
     path = "/api/android/exchange"
-    require(service.post(path, request)[0] == 202, "Expected pending before confirmation")
+    require(service.post(path, request, **options)[0] == 202, "Expected pending before confirmation")
     require(not trial.calls, "Profiles fetched early")
+    if extended:
+        require(not extensions.issues and not extensions.calls, "Additional profiles fetched early")
     command = "/start " + ticket["url"].split("?start=", 1)[1]
     require(service.telegram(message(command)) == PROMPT, "Telegram deep link failed")
     require(service.telegram(message("/confirm " + ticket["code"])) == APPROVED, "Confirmation failed")
-    status, body = service.post(path, request)
+    status, body = service.post(path, request, **options)
     require(status == 200 and body["expires_at"] == trial.until, "Exchange failed")
-    require(trial.calls == list(HOSTS), "Wrong node order or count")
-    require(service.post(path, request)[0] == 410, "Ticket replay allowed")
+    require(service.post(path, request, **options)[0] == 410, "Ticket replay allowed")
+    # Extended issuance rereads the three grants to catch revocation during the lookups.
+    require(trial.calls == list(HOSTS) * (2 if extended else 1), "Wrong node order or count")
+    require(body["keys"] == list(trial.keys.values()), "Base TCP profiles changed")
+    if extended:
+        extensions.verify(body)
     send(client, body)
     require(client.wait(timeout=10) == 0, "Java client rejected profiles")
 
@@ -100,14 +150,18 @@ def main(json_jar, android_jar):
         subprocess.run(["java", "com.sun.tools.javac.Main", "-encoding", "UTF-8", "-cp", cp,
                         "-d", tmp, SOURCES / "Pairing.java", SOURCES / "Profiles.java",
                         HERE / "TestPairing.java"], check=True, timeout=30)
-        with subprocess.Popen(["java", "-cp", cp, "win.argosssss.vpn.TestPairing"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
-            try:
-                round_trip(client, Path(tmp) / "pairing.db")
-            finally:
-                if client.poll() is None:
-                    client.kill()
-    print("PASS: Java challenge, Telegram confirmation, single use, VPS2/BLR1/LC1 and rejection cases")
+        for extended in (False, True):
+            command = ["java", "-cp", cp, "win.argosssss.vpn.TestPairing"]
+            if extended:
+                command.append("--extended")
+            db = Path(tmp) / ("extended.db" if extended else "pairing.db")
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                try:
+                    round_trip(client, db, extended)
+                finally:
+                    if client.poll() is None:
+                        client.kill()
+    print("PASS: Java challenge, Telegram confirmation, single use, 3 TCP and 4 TCP + 8 XHTTP profiles")
 
 
 if __name__ == "__main__":

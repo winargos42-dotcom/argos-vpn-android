@@ -18,6 +18,9 @@ from pathlib import Path
 
 
 NODES = ("vps2", "blr1", "lc1")
+HOSTS = {"vps2": "162.35.34.118", "blr1": "vpn-blr1.argosssss.win",
+         "lc1": "vpn-lc1.argosssss.win", "is1": "vpn-is1.argosssss.win"}
+UUID4_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 START = "/api/android/start"
 EXCHANGE = "/api/android/exchange"
 TTL = 300
@@ -82,8 +85,41 @@ def _private_command(msg):
     return uid, text
 
 
+def _transport_link(node, alpn, ident):
+    # Provider returns an already activated UUID, never an arbitrary URL or core config.
+    if not isinstance(ident, str) or not UUID4_RE.fullmatch(ident):
+        return None
+    host = HOSTS[node]
+    fields = {"v": "2", "add": host, "sni": host, "id": ident, "aid": "0",
+              "port": "443", "net": "xhttp", "tls": "tls", "scy": "aes-128-gcm", "alpn": alpn}
+    raw = json.dumps(fields, separators=(",", ":")).encode("ascii")
+    return "vmess://" + base64.b64encode(raw).decode("ascii")
+
+
+def _is1_profile(link):
+    if not isinstance(link, str) or not link.startswith("vmess://") or len(link) > 2056:
+        return False
+    try:
+        fields = json.loads(base64.b64decode(link[8:], validate=True).decode("utf8"),
+                            object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(fields, dict) or set(fields) - {
+            "v", "add", "sni", "id", "aid", "port", "net", "tls", "scy",
+            "type", "host", "path", "alpn", "fp", "ps"}:
+        return False
+    expected = {"v": "2", "add": HOSTS["is1"], "sni": HOSTS["is1"], "aid": "0",
+                "port": "24443", "net": "tcp", "tls": "tls", "scy": "aes-128-gcm"}
+    return (all(str(fields.get(k)) == v for k, v in expected.items())
+            and fields.get("type", "none") == "none"
+            and all(fields.get(k, "") == "" for k in ("host", "path", "alpn", "fp"))
+            and UUID4_RE.fullmatch(str(fields.get("id"))) is not None)
+
+
 class Activation:
-    def __init__(self, path, trial, bot_name, *, now=time.time, capacity=256):
+    def __init__(self, path, trial, bot_name, *, now=time.time, capacity=256,
+                 is1=None, transport_provider=None):
+        self.is1, self.transport_provider = is1, transport_provider
         if not re.fullmatch(r"[a-zA-Z0-9_]{2,29}[Bb][Oo][Tt]", bot_name):
             raise ValueError("configured Telegram username required")
         self.trial, self.now, self.bot_name = trial, now, bot_name
@@ -196,7 +232,55 @@ class Activation:
             # Never include upstream exceptions, token values, or message text.
             return UNAVAILABLE
 
-    def _exchange(self, ticket, verifier):
+    def _exchange(self, ticket, verifier, *, want_is1=False, want_transports=False):
+        subject = []
+        status, data = self._exchange_base(ticket, verifier, subject)
+        if status != 200:
+            return status, data
+        use_extra = want_is1 and self.is1 is not None
+        use_transports = want_transports and self.transport_provider is not None
+        if not (use_extra or use_transports):
+            return status, data
+        # Only the winner of the one-time exchange may look up additional profiles.
+        # Do this after the transaction, with an authenticated server-side identity.
+        uid, until = subject[0]
+        nodes = NODES
+        if use_extra:
+            try:
+                extra = self.is1.issue(uid, list(data["keys"]), data["expires_at"])
+                if _is1_profile(extra):
+                    data["extra_keys"] = [extra]
+                    nodes += ("is1",)
+            except Exception:
+                pass
+            if "extra_keys" not in data:
+                data.update(extra_keys=[], extra_warning="is1_unavailable")
+        if use_transports:
+            links = []
+            for node in nodes:
+                for alpn in ("h2", "h3"):
+                    try:
+                        ident = self.transport_provider.issued(uid, node, alpn, data["expires_at"])
+                        link = _transport_link(node, alpn, ident)
+                    except Exception:
+                        continue
+                    if link:
+                        links.append(link)
+            if links:
+                data["transport_keys"] = links
+        # Never let an optional block exceed the Android response limit.
+        for key in ("transport_keys", "extra_keys"):
+            if len(json.dumps(data, separators=(",", ":")).encode()) > 16384:
+                data.pop(key, None)
+        if self.now() >= until:
+            return _error(410, "expired_or_used")
+        if self._access(uid) != data["expires_at"]:
+            return _error(403, "access_inactive")
+        if [self.trial.key(uid, node) for node in NODES] != data["keys"]:
+            return _error(403, "access_changed")
+        return status, data
+
+    def _exchange_base(self, ticket, verifier, subject):
         if not isinstance(ticket, str) or not ID_RE.fullmatch(ticket) or not _token(verifier):
             return _error(400, "bad_request")
         ticket_hash = _digest(ticket)
@@ -229,10 +313,11 @@ class Activation:
             db.execute("DELETE FROM pairing WHERE ticket=?", (ticket_hash,))
             if row["expires"] <= self.now():
                 return _error(410, "expired_or_used")
+            subject.append((uid, row["expires"]))
             # The transaction must commit before the caller can send the keys.
             return 200, {"keys": keys, "expires_at": until}
 
-    def post(self, path, raw):
+    def post(self, path, raw, *, want_is1=False, want_transports=False):
         if path not in (START, EXCHANGE):
             return _error(404, "not_found")
         if not isinstance(raw, bytes) or len(raw) > MAX_BODY:
@@ -247,7 +332,8 @@ class Activation:
             if path == START and set(data) == {"challenge"}:
                 return self._start(data["challenge"])
             if path == EXCHANGE and set(data) == {"id", "verifier"}:
-                return self._exchange(data["id"], data["verifier"])
+                return self._exchange(data["id"], data["verifier"], want_is1=want_is1,
+                                      want_transports=want_transports)
             return _error(400, "bad_request")
         except Exception:
             return _error(503, "unavailable")
@@ -273,7 +359,13 @@ def handle_android(handler, service, *, limits=None):
         if len(body) != int(sizes[0]):
             status, data = _error(400, "bad_request")
         else:
-            status, data = service.post(handler.path, body)
+            opts = {}
+            if handler.path == EXCHANGE:
+                if headers.get_all("X-Argos-Extra-Node", []) == ["is1"]:
+                    opts["want_is1"] = True
+                if headers.get_all("X-Argos-Transports", []) == ["xhttp-v1"]:
+                    opts["want_transports"] = True
+            status, data = service.post(handler.path, body, **opts)
     raw = json.dumps(data, separators=(",", ":")).encode("utf8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")

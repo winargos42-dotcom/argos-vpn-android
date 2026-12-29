@@ -10,12 +10,13 @@ import os
 import ssl
 import sys
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "activation"))
 from android_activation import APPROVED, EXCHANGE, NODES, PROMPT, START, Activation, handle_android
-from test_e2e import SyntheticTrial, USER
+from test_e2e import SyntheticTrial, USER, synthetic_link
 
 
 def check(condition):
@@ -38,6 +39,15 @@ class Scenario:
         self.step = 0
         self.ticket = self.pending = None
 
+    def issue(self, uid, keys, until):
+        check(uid == USER and keys == list(self.trial.links.values()) and until == self.trial.until)
+        return synthetic_link("is1", "vpn-is1.argosssss.win")
+
+    def issued(self, uid, node, alpn, until):
+        check(uid == USER and node in (*NODES, "is1") and alpn in ("h2", "h3"))
+        check(until == self.trial.until and self.trial.active)
+        return str(uuid.uuid4())
+
     def telegram(self, text):
         return self.service.telegram({
             "from": {"id": USER, "is_bot": False},
@@ -45,12 +55,13 @@ class Scenario:
             "text": text,
         })
 
-    def post(self, path, raw):
+    def post(self, path, raw, **opts):
+        check(opts == ({"want_is1": True, "want_transports": True} if path == EXCHANGE else {}))
         case, phase = divmod(self.step, 3)
-        check(case in (0, 1) and path == (START if phase == 0 else EXCHANGE))
+        check(case in (0, 1, 2) and path == (START if phase == 0 else EXCHANGE))
         request = json.loads(raw)
-        status, data = self.service.post(path, raw)
-        print("active" if case == 0 else "revoked", phase, status, flush=True)
+        status, data = self.service.post(path, raw, **opts)
+        print(("active", "revoked", "extended")[case], phase, status, flush=True)
         if phase == 0:
             check(status == 200 and data["url"] == "https://t.me/SyntheticBot?start=av1_" + data["id"])
             self.ticket = data
@@ -63,25 +74,33 @@ class Scenario:
             if case == 0:
                 check(status == 200 and data == {"keys": [self.trial.links[n] for n in NODES],
                                                  "expires_at": self.trial.until})
+            elif case == 2:
+                check(status == 200 and len(data["extra_keys"]) == 1 and len(data["transport_keys"]) == 8)
             else:
                 check(status == 403 and data == {"error": "access_inactive"})
             check(self.service.post(EXCHANGE, raw) == (410, {"error": "expired_or_used"}))
             self.ticket = self.pending = None
         expected_reads = [(USER, n) for n in NODES] if self.step >= 2 else []
+        if self.step == 8:
+            expected_reads *= 3
         check(self.trial.reads == expected_reads)
         self.step += 1
         return status, data
 
     def after_response(self):
         # Simulate the user only after the actual HTTP 202 was written.
-        if self.step in (2, 5):
+        if self.step in (2, 5, 8):
             check(self.telegram("/start av1_" + self.ticket["id"]) == PROMPT)
             check(self.telegram("/confirm " + self.ticket["code"]) == APPROVED)
             if self.step == 5:
                 self.trial.active = False
         if self.step == 6:
+            self.trial.active = True
+            self.service.is1 = self
+            self.service.transport_provider = self
+        if self.step == 9:
             publish(self.state / "pass", "PASS active=200,202,200 replay=410 revoked=200,202,403 "
-                    "revoked_replay=410 same_verifier=true key_reads=3")
+                    "revoked_replay=410 same_verifier=true extended=12 key_reads=9")
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -177,6 +177,70 @@ class PairingTests(unittest.TestCase):
             self.assertEqual(self.finish(), (403, {"error": "access_inactive"}))
         self.assertEqual(self.finish()[0], 410)
 
+    def extended(self, **opts):
+        request = json.dumps({"id": self.ticket["id"], "verifier": self.v}).encode()
+        return self.s.post(EXCHANGE, request, want_transports=True, **opts)
+
+    def test_no_extra_profiles_without_capability(self):
+        def unexpected(*args):
+            self.trial.calls.append("unexpected")
+        self.s.transport_provider = SimpleNamespace(issued=unexpected)
+        self.s.is1 = SimpleNamespace(issue=unexpected)
+        self.approved()
+        status, data = self.finish()
+        self.assertEqual(status, 200)
+        self.assertEqual(set(data), {"keys", "expires_at"})
+        self.assertNotIn("unexpected", self.trial.calls)
+
+    def test_only_issued_profiles_for_approved_nodes(self):
+        calls = []
+        def issued(uid, node, alpn, until):
+            calls.append((uid, node, alpn, until))
+            if node == "lc1" and alpn == "h2":
+                return "12345678-1111-4222-a333-123456789abc"
+            if node == "vps2":
+                raise TimeoutError("private test detail")
+            return "not-a-uuid"
+        self.s.transport_provider = SimpleNamespace(issued=issued)
+        self.s.is1 = SimpleNamespace(issue=lambda *args: "vmess://bogus")
+        self.assertEqual(self.extended(want_is1=True)[0], 202)
+        self.assertEqual(calls, [])
+        self.approved()
+        status, data = self.extended(want_is1=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["extra_keys"], [])
+        self.assertEqual(len(data["transport_keys"]), 1)
+        profile = json.loads(base64.b64decode(data["transport_keys"][0][8:]))
+        self.assertEqual((profile["add"], profile["sni"], profile["alpn"], profile["port"]),
+                         ("vpn-lc1.argosssss.win", "vpn-lc1.argosssss.win", "h2", "443"))
+        self.assertNotIn("private test detail", str(data))
+        self.assertEqual(self.extended(want_is1=True)[0], 410)
+        self.assertEqual(calls, [(123, n, a, self.trial.until)
+                                 for n in NODES for a in ("h2", "h3")])
+
+    def test_revoked_while_obtaining_transports(self):
+        def revoke(*args):
+            self.trial.active = False
+            return "12345678-1111-4222-a333-123456789abc"
+        self.s.transport_provider = SimpleNamespace(issued=revoke)
+        self.approved()
+        self.assertEqual(self.extended(), (403, {"error": "access_inactive"}))
+        self.assertEqual(self.extended()[0], 410)
+
+    def test_base_keys_changed_during_optional_grant(self):
+        def rotate(*args):
+            self.trial.key = lambda uid, n: "vmess://REPLACED-" + n
+        self.s.transport_provider = SimpleNamespace(issued=rotate)
+        self.approved()
+        self.assertEqual(self.extended(), (403, {"error": "access_changed"}))
+
+    def test_ticket_expired_during_transport_read(self):
+        def slow(*args):
+            self.now += TTL
+        self.s.transport_provider = SimpleNamespace(issued=slow)
+        self.approved()
+        self.assertEqual(self.extended(), (410, {"error": "expired_or_used"}))
+
     def test_concurrent_exchange(self):
         self.approved()
         with concurrent.futures.ThreadPoolExecutor(12) as executor:

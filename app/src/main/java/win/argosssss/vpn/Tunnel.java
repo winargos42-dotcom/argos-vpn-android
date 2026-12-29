@@ -101,27 +101,17 @@ public final class Tunnel extends VpnService {
                 String link=links[(first+next)%links.length];
                 String label=Profiles.name(link);
                 update(everUp?"Восстановление связи":"Подключаемся","Проверяем "+label,false,true);
+                Exception problem=null;
                 try{
                     launchCore(link);
                     Core session=core;
-                    boolean retriedStart=false;
                     for(int i=0;;i++){
                         Thread.sleep(150);running();
                         if(!alive())throw new IOException();
+                        started=true;
                         try{session.check();break;}
                         catch(ConnectException e){if(i>=18)throw e;}
-                        catch(IOException e){
-                            // A manual selection has no next node. Allow one fresh HTTPS
-                            // probe through this same core, retaining the VPN and its routes.
-                            if(everUp || count!=1 || retriedStart || !alive()
-                                    || e instanceof javax.net.ssl.SSLException)throw e;
-                            running();
-                            retriedStart=true;
-                            update("Повторяем подключение",label+" не ответил. Ещё одна попытка…",false,true);
-                            Thread.sleep(1500);
-                            running();
-                        }
-                        finally{if(alive() && i>=2)started=true;}
+                        // The authenticated HTTPS probe already retries with an independent host.
                     }
                     running();
                     if(!alive())throw new IOException();
@@ -148,14 +138,20 @@ public final class Tunnel extends VpnService {
                         }
                     }
                 }catch(InterruptedException e){throw e;}
-                catch(Exception e){started|=alive();failed++;}
+                catch(Exception e){problem=e;started|=alive();failed++;}
                 finally{dropCore();}
                 running();
                 if(failed>=count){
                     if(!everUp){
-                        failure=!started?"Не удалось запустить ядро Xray на этом устройстве.":
-                            count==1 && links.length>1?label+" не ответил. Выберите другой сервер или «Автовыбор».":
-                            "Сервер не ответил. Проверьте сеть и срок действия ключей.";
+                        if(!started || problem instanceof ConnectException){
+                            failure="Ядро Xray не готово. Перезапустите приложение.";
+                        }else if(count==1){
+                            update("Проверяем сервер",label+" · Проверка входа VPN",false,true);
+                            running();
+                            failure=EntryCheck.describe(link,label,problem);
+                        }else{
+                            failure="Нет ответа через доступные серверы. Проверьте /status в боте и сеть.";
+                        }
                         break;
                     }
                     update("Нет связи","Трафик приостановлен. Повтор через 10 с.",false,true);

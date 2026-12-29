@@ -59,6 +59,14 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         if(!Tunnel.state.idle() || index<0 || index>=nodes.length)return;
         vault.select(index);choice=index;Tunnel.clearError();draw();
     }
+    public void connectAuto(){
+        // A queued second tap must never toggle off a newly started VPN.
+        Tunnel.State s=Tunnel.state;
+        if(s!=last || !s.idle() || !"Нет подключения".equals(s.title)
+                || choice<=0 || nodes.length<=2 || isFinishing() || isDestroyed())return;
+        selectNode(0);
+        if(choice==0 && Tunnel.state.idle())requestConnection();
+    }
     public void forget(){
         if(!Tunnel.state.idle())return;
         try{vault.clear();Tunnel.clearError();reload();}catch(Exception e){toast("Не удалось удалить ключи.");}
@@ -69,14 +77,25 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     }
     private void accept(String[] links){
         if(!Tunnel.state.idle() || isFinishing() || isDestroyed())return;
-        if(nodes.length==0){save(links);return;}
-        new AlertDialog.Builder(this).setTitle("Заменить сохранённые ключи?")
-            .setMessage("Прежние ключи будут удалены с этого устройства.")
-            .setPositiveButton("Заменить",(d,w)->save(links)).setNegativeButton("Отмена",null).show();
+        // Only canonical display names may reach a dialog or a toast.
+        String[] labels=new String[links.length];
+        try{for(int i=0;i<links.length;i++)labels[i]=Profiles.name(links[i]);}
+        catch(Exception e){toast("Не удалось проверить полученные профили.");return;}
+        String names=TextUtils.join(", ",labels);
+        if(nodes.length==0){save(links,names);return;}
+        int previous=nodes.length-1;
+        String message=links.length==1 && previous>1
+            ? "Останется только "+names+". Сейчас сохранено серверов — "+previous+"."
+            : "Сохраним "+names+".";
+        AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Заменить сохранённые ключи?")
+            .setMessage(message+"\n\nПрежние ключи будут удалены с этого устройства.")
+            .setPositiveButton("Заменить",(d,w)->save(links,names)).setNegativeButton("Отмена",null).create();
+        if(confirm.getWindow()!=null)confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        confirm.show();
     }
-    private void save(String[] links){
+    private void save(String[] links,String names){
         if(!Tunnel.state.idle())return;
-        try{vault.save(links);Tunnel.clearError();reload();toast("Сохранено серверов — "+links.length);}
+        try{vault.save(links);Tunnel.clearError();reload();toast("Сохранено серверов — "+links.length+"\n"+names);}
         catch(Exception e){toast("Не удалось сохранить доступ в Android Keystore.");}
     }
     public void importKeys(){
@@ -111,6 +130,9 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     public void toggle(){
         if(!Tunnel.state.idle()){cancel();return;}
         if(nodes.length==0){importKeys();return;}
+        requestConnection();
+    }
+    private void requestConnection(){
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
             && !getPreferences(MODE_PRIVATE).getBoolean("asked",false)){
             getPreferences(MODE_PRIVATE).edit().putBoolean("asked",true).apply();

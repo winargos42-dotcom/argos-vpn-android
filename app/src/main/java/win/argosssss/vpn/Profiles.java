@@ -117,6 +117,9 @@ public final class Profiles {
         return p.guest ? "VPS2 Гость" : LABELS[p.node];
     }
 
+    static String serverHost(String uri) { return HOSTS[decode(uri).node]; }
+    static int serverPort(String uri) { return decode(uri).guest ? 10443 : 24443; }
+
     // Xray 26.12.22 requires a flat VMess outbound. Never copy raw settings
     // from an import. TLS certificate verification remains enabled by default.
     private static String build(String uri, JSONObject inbound) throws Exception {

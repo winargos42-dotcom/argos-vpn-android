@@ -27,6 +27,7 @@ import java.util.Arrays;
 public final class VpnScreen {
     public interface Actions {
         void toggle();
+        void connectAuto();
         void cancel();
         void importKeys();
         void activate();
@@ -42,13 +43,14 @@ public final class VpnScreen {
     private final Activity host;
     private final Actions actions;
     private final FrameLayout root;
-    private final LinearLayout toggle, server, telegram, importer, remove;
+    private final LinearLayout toggle, autoRetry, server, telegram, importer, remove;
     private final TextView statusLabel, detailLabel, toggleLabel, serverLabel;
     private final Dial dial;
     private final ProgressBar spinner;
     private String[] names = new String[0];
     private int choice = -1;
     private boolean running;
+    private boolean holdRetrySpace;
     private AlertDialog popup;
 
     public VpnScreen(Activity activity, Actions actions) {
@@ -100,6 +102,31 @@ public final class VpnScreen {
         detailLabel.setPadding(dp(6), dp(7), dp(6), 0);
         detailLabel.setLineSpacing(dp(2), 1f);
         page.addView(detailLabel, MATCH, WRAP);
+        String retryText = "Подключить с автовыбором";
+        autoRetry = button(false, TILE, 16);
+        autoRetry.setMinimumHeight(dp(48));
+        autoRetry.setPadding(dp(14), dp(10), dp(14), dp(10));
+        autoRetry.setGravity(Gravity.CENTER);
+        TextView retryLabel = label(retryText, 15, MINT, true);
+        retryLabel.setGravity(Gravity.CENTER);
+        autoRetry.addView(retryLabel, WRAP, WRAP);
+        autoRetry.setContentDescription(retryText);
+        autoRetry.setOnClickListener(v -> {
+            if (holdRetrySpace || !v.isEnabled() || v.getVisibility() != View.VISIBLE) return;
+            // Keep the main switch from moving under a quick second tap.
+            holdRetrySpace = true;
+            v.setEnabled(false);
+            v.postDelayed(() -> {
+                holdRetrySpace = false;
+                if (v.getVisibility() == View.INVISIBLE) v.setVisibility(View.GONE);
+                else if (v.getVisibility() == View.VISIBLE) v.setEnabled(true);
+            }, 650);
+            this.actions.connectAuto();
+        });
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        retryParams.gravity = Gravity.CENTER_HORIZONTAL;
+        retryParams.topMargin = dp(12);
+        page.addView(autoRetry, retryParams);
         space(page, 10, 0.35f);
 
         toggle = button(true, 0, 100);
@@ -116,6 +143,7 @@ public final class VpnScreen {
         toggleLabel.setPadding(dp(8), 0, dp(8), dp(12));
         toggle.addView(toggleLabel, MATCH, WRAP);
         toggle.setOnClickListener(v -> {
+            if (holdRetrySpace) return;
             if (running) this.actions.cancel();
             else if (names.length == 0) this.actions.importKeys();
             else this.actions.toggle();
@@ -168,6 +196,10 @@ public final class VpnScreen {
         statusLabel.setTextColor(running ? accent : WHITE);
         detailLabel.setText(detail);
         detailLabel.setVisibility(blank(detail) ? View.GONE : View.VISIBLE);
+        boolean canRetry = mutable && "Нет подключения".equals(status)
+                && choice > 0 && names.length > 2;
+        autoRetry.setEnabled(canRetry && !holdRetrySpace);
+        autoRetry.setVisibility(canRetry ? View.VISIBLE : holdRetrySpace ? View.INVISIBLE : View.GONE);
         String action = busy ? "Отменить" : connected ? "Отключить"
                 : empty ? "Импорт ключей" : "Подключить";
         toggleLabel.setText(action);

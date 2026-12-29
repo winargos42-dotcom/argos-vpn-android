@@ -62,7 +62,8 @@ public final class DeviceCheck extends Instrumentation {
                 out.putString("tun","PASS");
                 ensure(!Tunnel.state.connected,"False success before TLS authentication");
             }
-            for(int i=0;i<75&&!Tunnel.state.idle();i++)Thread.sleep(200);
+            // Two attempts can each use a 6 s primary and a 12 s fallback probe.
+            for(int i=0;i<225&&!Tunnel.state.idle();i++)Thread.sleep(200);
             ensure(Tunnel.state.idle() && !Tunnel.state.title.isEmpty(),"Missing failure state");
             out.putString("negative","PASS");
             result=Activity.RESULT_OK;

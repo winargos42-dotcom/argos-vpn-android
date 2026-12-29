@@ -4,8 +4,8 @@ set -euo pipefail
 [[ $# == 1 && -f "$1" ]] || { echo "Usage: bash tests/device/release.sh PATH_TO_APK" >&2; exit 2; }
 apk=$(realpath -- "$1")
 pkg=win.argosssss.vpn
-version=0.1.5-alpha
-digest=f8d5abad8f77fe49163674a7cc7229a41d2a6bf58590ffa6b7f40e925514d6de
+version=0.1.6-alpha
+digest=9f3e216bf6e8ff7b8696abf5ccea6f7db6a36ac010c05c594919f7d331255401
 root=$(cd "$(dirname "$0")/../.." && pwd)
 bt="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0"
 if [[ ! -x "$bt/apksigner" ]]; then bt="$root/../buildtools/android-15"; fi
@@ -14,7 +14,7 @@ signature=$(timeout 45 "$bt/apksigner" verify --verbose --print-certs "$apk")
 grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$signature"
 grep -Fx 'Signer #1 certificate SHA-256 digest: abcbc4283e5c12913d7cb0904c3842e0cd6ac1dab26bb09876027125e68343e1' <<<"$signature"
 manifest=$(timeout 30 "$bt/aapt2" dump badging "$apk")
-grep -F "package: name='$pkg' versionCode='6' versionName='$version'" <<<"$manifest"
+grep -F "package: name='$pkg' versionCode='7' versionName='$version'" <<<"$manifest"
 grep -F "launchable-activity: name='$pkg.MainActivity'" <<<"$manifest"
 
 serial=$(timeout 10 adb get-serialno | tr -d '\r')
@@ -49,8 +49,8 @@ grep -Fxq 'Success' <<<"$install_log"
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 details=$(device 30 shell dumpsys package "$pkg")
-grep -Eq "^[[:space:]]*versionName=0[.]1[.]5-alpha[[:space:]]*$" <<<"$details"
-grep -Eq '^[[:space:]]*versionCode=6[[:space:]]' <<<"$details"
+grep -Eq "^[[:space:]]*versionName=0[.]1[.]6-alpha[[:space:]]*$" <<<"$details"
+grep -Eq '^[[:space:]]*versionCode=7[[:space:]]' <<<"$details"
 device 20 shell wm dismiss-keyguard
 launch=$(device 80 shell am start -W -n "$pkg/.MainActivity")
 grep -Fx 'Status: ok' <<<"$launch"

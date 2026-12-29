@@ -99,7 +99,8 @@ edit(p,'"162.35.34.118"','"127.0.0.1"')
 anchor=json.dumps((web/'ca.pem').read_text().splitlines())
 edit(p,'JSONObject tls = new JSONObject().put("serverName", host);',
      'JSONObject tls = new JSONObject().put("serverName", host).put("disableSystemRoot",true).put("certificates",new JSONArray().put(new JSONObject().put("usage","verify").put("certificate",new JSONArray('+json.dumps(anchor)+'))));')
-edit(java/'Core.java','"vpn-app.argosssss.win"','"edge.argos.test"')
+edit(java/'ConnectionProbe.java','"vpn-app.argosssss.win"','"edge.argos.test"')
+edit(java/'ConnectionProbe.java','"www.google.com"','"edge.argos.test"')
 check='void check() throws Exception {'
 edit(java/'Core.java',check,check+'\n        PositiveCheck.beforeCheck();')
 edit(java/'Tunnel.java','HEALTH_INTERVAL=30, RETRY_INTERVAL=5','HEALTH_INTERVAL=2, RETRY_INTERVAL=1')

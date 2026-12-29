@@ -35,7 +35,7 @@ s=m.read_text()
 m.write_text(s.replace('</manifest>','<instrumentation android:name=".DeviceCheck" android:targetPackage="win.argosssss.vpn"/></manifest>'))
 PY
 bash build.sh
-adb install -g out/ARGOS-VPN-0.1.6-alpha.apk
+adb install -g out/ARGOS-VPN-0.1.7-alpha.apk
 adb shell wm dismiss-keyguard
 timeout 85 adb shell am instrument -w win.argosssss.vpn/.DeviceCheck | tee result.log
 grep -F 'INSTRUMENTATION_CODE: -1' result.log

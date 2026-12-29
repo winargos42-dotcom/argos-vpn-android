@@ -100,6 +100,7 @@ public final class Tunnel extends VpnService {
                 running();
                 String link=links[(first+next)%links.length];
                 String label=Profiles.name(link);
+                String connected=label+(Profiles.isXhttp(link)?"  ·  VMess + XHTTP + TLS":"  ·  VMess + TLS");
                 update(everUp?"Восстановление связи":"Подключаемся","Проверяем "+label,false,true);
                 Exception problem=null;
                 try{
@@ -116,7 +117,7 @@ public final class Tunnel extends VpnService {
                     running();
                     if(!alive())throw new IOException();
                     everUp=true;failed=0;
-                    update("Подключено",label+"  ·  VMess + TLS",true,false);
+                    update("Подключено",connected,true,false);
                     boolean retry=false;
                     int remaining=HEALTH_INTERVAL;
                     for(;;){
@@ -127,7 +128,7 @@ public final class Tunnel extends VpnService {
                             session.check();
                             running();
                             if(!alive())throw new IOException();
-                            if(retry)update("Подключено",label+"  ·  VMess + TLS",true,false);
+                            if(retry)update("Подключено",connected,true,false);
                             retry=false;
                             remaining=HEALTH_INTERVAL;
                         }catch(IOException e){

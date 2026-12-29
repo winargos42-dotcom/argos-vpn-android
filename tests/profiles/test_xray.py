@@ -21,7 +21,8 @@ import time
 HERE = Path(__file__).resolve().parent
 PROFILES = HERE.parents[1] / 'app/src/main/java/win/argosssss/vpn/Profiles.java'
 LOCAL = '127.0.0.1'
-NODES = ('VPS2', 'BLR1', 'LC1', 'VPS2-guest')
+BASE = ('VPS2', 'BLR1', 'LC1', 'IS1')
+NODES = BASE + ('VPS2-guest',) + tuple(n + t for n in BASE for t in ('-h2', '-h3'))
 
 
 def must(value, message):
@@ -60,6 +61,11 @@ def run(xray, cfg, port):
     try:
         proc.stdin.write(json.dumps(cfg).encode())
         proc.stdin.close()
+        if port is None:
+            time.sleep(.25)
+            must(proc.poll() is None, 'Xray QUIC server did not start')
+            yield
+            return
         for _ in range(120):
             must(proc.poll() is None, 'Xray did not start')
             try:
@@ -109,7 +115,7 @@ def integration(xray, tmp, node):
     # Replace the remote hostname only for the test. This certificate and trust
     # root are never included in the Java client or a packaged VPN profile.
     # The guest host is an IP literal, so test IP Subject Alternative Name verification.
-    guest = node == 'VPS2-guest'
+    guest = node.startswith('VPS2')
     tls['serverName'] = LOCAL if guest else 'argos.test'
     san = 'IP:' + LOCAL if guest else 'DNS:argos.test'
     cert, key = str(tmp / 'cert.pem'), str(tmp / 'key.pem')
@@ -122,6 +128,9 @@ def integration(xray, tmp, node):
             'settings': {'clients': [{'id': outbound['settings']['id']}]},
             'streamSettings': {'network': 'tcp', 'security': 'tls', 'tlsSettings': {
                 'certificates': [{'certificateFile': cert, 'keyFile': key}]}}}
+    if 'alpn' in tls:
+        peer['streamSettings']['network'] = 'xhttp'
+        peer['streamSettings']['tlsSettings']['alpn'] = tls['alpn']
     with socketserver.TCPServer((LOCAL, 0), Echo) as echo:
         threading.Thread(target=echo.serve_forever, daemon=True).start()
         target = echo.server_address[1]
@@ -131,7 +140,8 @@ def integration(xray, tmp, node):
         server = {'inbounds': [peer], 'outbounds': [{'protocol': 'freedom',
                   'settings': test_only}]}
         try:
-            with run(xray, server, server_port):
+            # QUIC has no TCP listener. Readiness is proved by the authenticated echo.
+            with run(xray, server, None if node.endswith('-h3') else server_port):
                 local_port = new_port()
                 probe_cfg['inbounds'][0]['port'] = local_port
                 with run(xray, probe_cfg, local_port):
@@ -170,8 +180,8 @@ def main(jar, xray):
             subprocess.run([xray, 'run', '-test', '-format', 'json', '-c', 'stdin:'],
                            input=json.dumps(cfg).encode(), check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print('PASS: 12 Xray configuration checks (4 TUN + 4 SOCKS5 + 4 combined)')
-        for node in ('BLR1', 'VPS2-guest'):
+        print(f'PASS: {3*len(NODES)} Xray configuration checks (TUN, SOCKS5, combined)')
+        for node in ('BLR1', 'VPS2-guest', 'LC1-h2', 'LC1-h3', 'VPS2-h2', 'VPS2-h3'):
             integration(xray, tmp, node)
 
 

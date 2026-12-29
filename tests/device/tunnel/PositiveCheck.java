@@ -6,6 +6,8 @@ import android.os.*;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +23,69 @@ public final class PositiveCheck extends Instrumentation {
     private String stage="init";
     @Override public void onCreate(Bundle b){super.onCreate(b);start();}
     private static void require(boolean ok){if(!ok)throw new AssertionError();}
+    // Remap only after the real parser and config builder have run. Keep
+    // the original guest port. No test traffic may leave loopback.
+    private static volatile int downPort;
+    static void localPorts(JSONObject config) throws Exception {
+        JSONArray out=config.getJSONArray("outbounds");
+        require(out.length()==1);
+        JSONObject vmess=out.getJSONObject(0);
+        JSONObject settings=vmess.getJSONObject("settings");
+        JSONObject stream=vmess.getJSONObject("streamSettings");
+        require("127.0.0.1".equals(settings.getString("address")));
+        int port=settings.getInt("port");
+        if("tcp".equals(stream.getString("network"))){
+            require(port==10443 || port==24443);
+            settings.put("port",10443);
+            return;
+        }
+        require(port==443 && "xhttp".equals(stream.getString("network")));
+        JSONArray alpn=stream.getJSONObject("tlsSettings").getJSONArray("alpn");
+        require(alpn.length()==1);
+        String protocol=alpn.getString(0);
+        require("h2".equals(protocol) || "h3".equals(protocol));
+        int h2Port=downPort;
+        settings.put("port","h3".equals(protocol) ? 12443 : (h2Port==0 ? 11443 : h2Port));
+    }
+    private static String profile(String transport) throws Exception {
+        boolean tcp="tcp".equals(transport);
+        String id=tcp ? "@UUID_TCP@" : "h2".equals(transport) ? "@UUID_H2@" : "@UUID_H3@";
+        JSONObject raw=new JSONObject().put("v","2").put("add","127.0.0.1").put("sni","127.0.0.1")
+            .put("port",tcp?"24443":"443").put("id",id).put("aid","0").put("scy","aes-128-gcm")
+            .put("tls","tls").put("net",tcp?"tcp":"xhttp");
+        if(!tcp)raw.put("alpn",transport);
+        return "vmess://"+Base64.getEncoder().encodeToString(raw.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    private void checkTransport(MainActivity a,Vault vault,String name) throws Exception {
+        stage=name+"-import";
+        boolean fallback="fallback".equals(name);
+        String links=fallback ? profile("h2")+"\n"+profile("tcp") : profile(name);
+        vault.save(Profiles.parse(links));
+        require(vault.read().length==(fallback ? 2 : 1));
+        stage=name+"-start";
+        if(fallback){
+            // Accept and immediately drop one actual H2 connection, then
+            // leave that port closed. Do not synthesize a health result.
+            try(ServerSocket down=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){
+                down.setSoTimeout(12000);
+                downPort=down.getLocalPort();
+                runOnMainSync(a::toggle);
+                stage="fallback-h2-attempt";
+                down.accept().close();
+            }
+        }else runOnMainSync(a::toggle);
+        stage=name+"-health";
+        for(int i=0;i<230&&!Tunnel.state.connected;i++)Thread.sleep(150);
+        require(Tunnel.state.connected && !Tunnel.state.busy && tun());
+        String expected=Profiles.name(profile(fallback ? "tcp" : name));
+        require(Tunnel.state.detail.startsWith(expected+"  ·"));
+        stage=name+"-second-uid";
+        secondUid(a);
+        stage=name+"-disconnect";
+        runOnMainSync(a::toggle);
+        stopped();
+        downPort=0;
+    }
     // Only the disposable copy of Core.check calls this gate. A successful
     // check must always go through the actual VMess and HTTPS fixture.
     private static volatile boolean gated;
@@ -149,7 +214,7 @@ public final class PositiveCheck extends Instrumentation {
             }
             stage="guest";
             String raw="{\"v\":\"2\",\"ps\":\"Гость\",\"add\":\"127.0.0.1\",\"sni\":\"127.0.0.1\",\"port\":\"10443\","
-                +"\"id\":\"@UUID@\",\"aid\":\"0\",\"net\":\"tcp\",\"tls\":\"tls\",\"scy\":\"auto\"}";
+                +"\"id\":\"@UUID_TCP@\",\"aid\":\"0\",\"net\":\"tcp\",\"tls\":\"tls\",\"scy\":\"auto\"}";
             String link="vmess://"+Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
             vault.save(Profiles.parse(link));
             require("VPS2 Гость".equals(Profiles.name(vault.read()[0])));
@@ -187,6 +252,12 @@ public final class PositiveCheck extends Instrumentation {
             stopped();
             report.putString("recovery","BUSY_TUN_AND_SECOND_UID_HTTPS_PASS");
             report.putString("payload","SECOND_UID_GUEST_HTTPS_PASS");
+            for(String alpn:new String[]{"h2","h3"}){
+                checkTransport(a,vault,alpn);
+                report.putString(alpn,"XHTTP_SECOND_UID_HTTPS_AND_DISCONNECT_PASS");
+            }
+            checkTransport(a,vault,"fallback");
+            report.putString("fallback","H2_DOWN_TO_TCP_SECOND_UID_HTTPS_PASS");
             status=Activity.RESULT_OK;
         }catch(Throwable t){report.putString("failure",stage+" "+t.getClass().getSimpleName());}
         finally{

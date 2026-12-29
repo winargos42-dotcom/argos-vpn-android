@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Only ARGOS-issued VMess TCP+TLS profiles. Never load a supplied core configuration. */
+/** Only fixed ARGOS VMess profiles over verified TLS. Never load a supplied core configuration. */
 public final class Profiles {
     private static final String SCHEME = "vmess://";
     private static final String[] HOSTS = {
@@ -27,12 +27,16 @@ public final class Profiles {
     // JSONTokener's permissive treatment of comments, duplicate names or suffixes.
     private static final Pattern FIELD = Pattern.compile(
         "\\s*\"(v|ps|add|port|id|aid|scy|net|type|host|path|tls|sni|alpn|fp)\"\\s*:\\s*"
-        + "(?:\"((?:[^\"\\\\\\p{Cntrl}]|\\\\u[0-9a-fA-F]{4}){0,96})\"|(0|2|24443|10443))\\s*([,}])");
+        + "(?:\"((?:[^\"\\\\\\p{Cntrl}]|\\\\u[0-9a-fA-F]{4}){0,96})\"|(0|2|443|24443|10443))\\s*([,}])");
     private final int node;
     private final boolean guest;
     private final String id;
 
-    private Profiles(int node, String id, boolean guest) {
+    // Empty for legacy TCP. New transports must be provided explicitly.
+    private final String alpn;
+
+    private Profiles(int node, String id, boolean guest, String alpn) {
+        this.alpn = alpn;
         this.guest = guest;
         this.node = node;
         this.id = id;
@@ -46,18 +50,18 @@ public final class Profiles {
         if (text == null || text.length() > 16384) throw invalid();
         if (text.startsWith("\uFEFF")) text=text.substring(1);
         text=text.replace('\u00a0',' ').replace('\u202f',' ');
-        Map<Integer, String> nodes = new LinkedHashMap<>();
+        Map<String, String> nodes = new LinkedHashMap<>();
         Matcher matches = LINK.matcher(text);
         int start = 0;
         boolean guest = false;
         while (matches.find()) {
-            if (guest || text.indexOf(SCHEME, start) != matches.start(1) || nodes.size() >= HOSTS.length)
+            if (guest || text.indexOf(SCHEME, start) != matches.start(1) || nodes.size() >= HOSTS.length * 3)
                 throw invalid();
             String uri = matches.group(1);
             Profiles p = decode(uri);
             guest = p.guest;
             if (guest && !nodes.isEmpty()) throw invalid();
-            if (nodes.put(p.node, uri) != null) throw invalid();
+            if (nodes.put(p.node + "/" + p.alpn, uri) != null) throw invalid();
             start = matches.end();
         }
         if (nodes.isEmpty() || text.indexOf(SCHEME, start) >= 0) throw invalid();
@@ -98,27 +102,41 @@ public final class Profiles {
         for (int i = 0; i < HOSTS.length; i++) {
             if (HOSTS[i].equals(fields.get("add"))) node = i;
         }
-        boolean guest = node == 0 && "10443".equals(fields.get("port"));
+        String alpn = fields.getOrDefault("alpn", "");
+        String port = fields.get("port");
+        boolean guest = node == 0 && "10443".equals(port);
+        if ("tcp".equals(fields.get("net"))) {
+            if (!alpn.isEmpty() || (!guest && !"24443".equals(port))) throw invalid();
+        } else if ("xhttp".equals(fields.get("net"))) {
+            if (!"443".equals(port) || !("h2".equals(alpn) || "h3".equals(alpn))) throw invalid();
+        } else throw invalid();
         if (pos != json.length() || node < 0 || !HOSTS[node].equals(fields.get("sni"))
-                || !"2".equals(fields.get("v")) || (!guest && !"24443".equals(fields.get("port")))
-                || !"0".equals(fields.get("aid")) || !"tcp".equals(fields.get("net"))
+                || !"2".equals(fields.get("v")) || !"0".equals(fields.get("aid"))
                 || !"tls".equals(fields.get("tls"))
                 || !("aes-128-gcm".equals(fields.get("scy")) || (guest && "auto".equals(fields.get("scy"))))
                 || !"none".equals(fields.getOrDefault("type", "none"))
                 || !UUID4.matcher(fields.getOrDefault("id", "")).matches()) throw invalid();
-        for (String key : new String[] {"host", "path", "alpn", "fp"}) {
+        for (String key : new String[] {"host", "path", "fp"}) {
             if (!fields.getOrDefault(key, "").isEmpty()) throw invalid();
         }
-        return new Profiles(node, fields.get("id"), guest);
+        return new Profiles(node, fields.get("id"), guest, alpn);
     }
 
     public static String name(String uri) throws Exception {
         Profiles p = decode(uri);
-        return p.guest ? "VPS2 Гость" : LABELS[p.node];
+        if (p.guest) return "VPS2 Гость";
+        return LABELS[p.node] + (p.alpn.isEmpty() ? "" : " · " + p.alpn.toUpperCase(java.util.Locale.ROOT));
     }
 
     static String serverHost(String uri) { return HOSTS[decode(uri).node]; }
-    static int serverPort(String uri) { return decode(uri).guest ? 10443 : 24443; }
+    private int port() { return guest ? 10443 : alpn.isEmpty() ? 24443 : 443; }
+    static int serverPort(String uri) { return decode(uri).port(); }
+    static boolean usesQuic(String uri) { return "h3".equals(decode(uri).alpn); }
+    static boolean isXhttp(String uri) { return !decode(uri).alpn.isEmpty(); }
+    static boolean isTransportFor(String uri, int baseCount) {
+        Profiles p = decode(uri);
+        return !p.alpn.isEmpty() && p.node < baseCount;
+    }
 
     // Xray 26.12.22 requires a flat VMess outbound. Never copy raw settings
     // from an import. TLS certificate verification remains enabled by default.
@@ -126,9 +144,11 @@ public final class Profiles {
         Profiles p = decode(uri);
         String host = HOSTS[p.node];
         JSONObject tls = new JSONObject().put("serverName", host);
-        JSONObject stream = new JSONObject().put("network", "tcp").put("security", "tls")
-            .put("tlsSettings", tls);
-        JSONObject settings = new JSONObject().put("address", host).put("port", p.guest ? 10443 : 24443)
+        boolean xhttp = !p.alpn.isEmpty();
+        if (xhttp) tls.put("alpn", new JSONArray().put(p.alpn)).put("minVersion", "1.3");
+        JSONObject stream = new JSONObject().put("network", xhttp ? "xhttp" : "tcp")
+            .put("security", "tls").put("tlsSettings", tls);
+        JSONObject settings = new JSONObject().put("address", host).put("port", p.port())
             .put("id", p.id).put("security", "aes-128-gcm");
         JSONObject vmess = new JSONObject().put("protocol", "vmess").put("tag", "argos")
             .put("settings", settings).put("streamSettings", stream);

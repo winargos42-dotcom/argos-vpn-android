@@ -3,6 +3,7 @@ package win.argosssss.vpn;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Base64;
 import org.json.JSONObject;
 
@@ -34,6 +35,12 @@ public final class TestProfiles {
         }
     }
     private static void checkConfig(String uri, String host, int port, String dir, String name) throws Exception {
+        checkConfig(uri, host, port, dir, name, null);
+    }
+    private static void checkConfig(String uri, String host, int port, String dir, String name,
+                                    String alpn) throws Exception {
+        check(host.equals(Profiles.serverHost(uri)));
+        check(port == Profiles.serverPort(uri));
         String tunJson = Profiles.config(uri);
         String socksJson = Profiles.probeConfig(uri, 30597, "tester", "probe-pass");
         JSONObject tun = new JSONObject(tunJson);
@@ -53,10 +60,18 @@ public final class TestProfiles {
         check(vmess.getString("id").equals(ID));
         check(vmess.getString("security").equals("aes-128-gcm"));
         JSONObject stream = out.getJSONObject("streamSettings");
-        check("tcp".equals(stream.getString("network")));
+        check((alpn == null ? "tcp" : "xhttp").equals(stream.getString("network")));
         check("tls".equals(stream.getString("security")));
-        check(!stream.getJSONObject("tlsSettings").optBoolean("allowInsecure"));
-        check(host.equals(stream.getJSONObject("tlsSettings").getString("serverName")));
+        JSONObject tls = stream.getJSONObject("tlsSettings");
+        check(!tls.optBoolean("allowInsecure"));
+        check(host.equals(tls.getString("serverName")));
+        if (alpn == null) {
+            check(!tls.has("alpn") && !stream.has("xhttpSettings"));
+        } else {
+            check("1.3".equals(tls.getString("minVersion")));
+            check(tls.getJSONArray("alpn").length() == 1);
+            check(alpn.equals(tls.getJSONArray("alpn").getString(0)));
+        }
         check("none".equals(tun.getJSONObject("log").getString("logLevel")));
         check(socks.getJSONArray("inbounds").length() == 1);
         JSONObject local = socks.getJSONArray("inbounds").getJSONObject(0);
@@ -107,10 +122,87 @@ public final class TestProfiles {
         }
     }
 
+    private static String xhttp(String host, String alpn) {
+        return raw(host).replace("\"24443\"", "\"443\"").replace("\"tcp\"", "\"xhttp\"")
+            .replace("\"alpn\":\"\"", "\"alpn\":\"" + alpn + "\"");
+    }
+
+    private static void transports(String[] hosts, String[] labels, String dir) throws Exception {
+        String[] all = new String[12];
+        int count = 0;
+        for (int i = 0; i < hosts.length; i++) {
+            String tcp = wrap(raw(hosts[i]));
+            check(labels[i].equals(Profiles.name(tcp)));
+            checkConfig(tcp, hosts[i], 24443, i == 3 ? dir : null, labels[i]);
+            all[count++] = tcp;
+            for (String alpn : new String[] {"h2", "h3"}) {
+                String json = xhttp(hosts[i], alpn);
+                String quoted = wrap(json);
+                String numeric = wrap(json.replace("\"443\"", "443"));
+                all[count++] = quoted;
+                for (String uri : new String[] {quoted, numeric}) {
+                    check(Arrays.equals(new String[] {uri}, Profiles.parse(uri)));
+                    String label = labels[i] + ("h2".equals(alpn) ? " · H2" : " · H3");
+                    check(label.equals(Profiles.name(uri)));
+                    check(Profiles.usesQuic(uri) == "h3".equals(alpn));
+                    checkConfig(uri, hosts[i], 443, uri.equals(quoted) ? dir : null,
+                                labels[i] + "-" + alpn, alpn);
+                }
+                // Duplicates are defined by node and transport, not URI encoding or UUID.
+                String otherId = wrap(json.replace(ID, "abcdef01-89ab-4cde-8fed-0123456789ab"));
+                reject(() -> Profiles.parse(quoted + "\n" + numeric));
+                reject(() -> Profiles.parse(quoted + "\n" + otherId));
+            }
+        }
+        check(count == 12);
+        for (int n = 1; n <= all.length; n++) {
+            String[] subset = Arrays.copyOf(all, n);
+            check(Arrays.equals(subset, Profiles.parse(String.join("\n", subset))));
+        }
+        String[] mixed = {all[11], all[7], all[0], all[6], all[4], all[10]};
+        check(Arrays.equals(mixed, Profiles.parse(String.join(" ", mixed))));
+        reject(() -> Profiles.parse(String.join("\n", all) + "\n" + all[9]));
+        String guest = wrap(raw(hosts[0]).replace("24443", "10443"));
+        for (String uri : all) {
+            reject(() -> Profiles.parse(guest + "\n" + uri));
+            reject(() -> Profiles.parse(uri + "\n" + guest));
+        }
+
+        String good = xhttp(hosts[2], "h2");
+        for (String bad : new String[] {
+                good.replace("xhttp", "tcp"), good.replace("xhttp", "ws"),
+                good.replace("\"443\"", "24443"), good.replace("\"443\"", "\"8443\""),
+                xhttp(hosts[0], "h3").replace("\"443\"", "\"10443\""),
+                raw(hosts[0]).replace("24443", "10443").replace("\"alpn\":\"\"", "\"alpn\":\"h3\""),
+                good.replace("\"h2\"", "\"\""), good.replace("\"alpn\":\"h2\",", ""),
+                good.replace("h2", "h2,h3"), good.replace("h2", "http/1.1"),
+                good.replace("h2", "H2"), good.replace("\"h2\"", "[\"h2\"]"),
+                good.replace("\"tls\":\"tls\"", "\"tls\":\"\""),
+                good.replace("aes-128-gcm", "auto"), good.replace("none", "http"),
+                good.replace("\"aid\":\"0\"", "\"aid\":\"2\""),
+                good.replace(ID, ID.replace("-4cde-", "-1cde-")),
+                good.replace(ID, ID.replace("-8fed-", "-7fed-")),
+                good.replace(hosts[2], hosts[2] + ".example.org"),
+                good.replace("\"sni\":\"" + hosts[2], "\"sni\":\"" + hosts[3]),
+                good.replace("\"host\":\"\"", "\"host\":\"elsewhere\""),
+                good.replace("\"path\":\"\"", "\"path\":\"/override\""),
+                good.replace("\"fp\":\"\"", "\"fp\":\"random\""),
+                good.replace("{", "{\"allowInsecure\":true,"),
+                good.replace("{", "{\"alpn\":\"h3\","),
+                good.replace("{", "{\"xhttpSettings\":{},")
+        }) {
+            String uri = wrap(bad);
+            reject(() -> Profiles.parse(uri));
+            reject(() -> Profiles.config(uri));
+            reject(() -> Profiles.probeConfig(uri, 30597, "tester", "probe-pass"));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String dir = args.length == 1 ? args[0] : null;
-        String[] hosts = {"162.35.34.118", "vpn-blr1.argosssss.win", "vpn-lc1.argosssss.win"};
-        String[] labels = {"VPS2", "BLR1", "LC1"};
+        String[] hosts = {"162.35.34.118", "vpn-blr1.argosssss.win", "vpn-lc1.argosssss.win",
+                          "vpn-is1.argosssss.win"};
+        String[] labels = {"VPS2", "BLR1", "LC1", "IS1"};
         String[] links = {wrap(raw(hosts[0])), wrap(raw(hosts[1])), wrap(raw(hosts[2]))};
         String text = "ARGOS VPN — тест\r\nVPS2:\r\n" + links[0] +
             "\n\nBLR1: `" + links[1] + "`\nLC1:\n" + links[2] + "\n";
@@ -125,6 +217,7 @@ public final class TestProfiles {
         }
         check(Profiles.parse(links[1] + " " + links[0]).length == 2);
         guest(hosts, links, dir);
+        transports(hosts, labels, dir);
         String good = raw(hosts[1]);
         check(Profiles.parse(wrap(good.replace("\"24443\"", "24443"))).length == 1);
         for (String bad : new String[] {

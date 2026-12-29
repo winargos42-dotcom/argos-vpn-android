@@ -85,7 +85,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         if(nodes.length==0){save(links,names);return;}
         int previous=nodes.length-1;
         String message=links.length==1 && previous>1
-            ? "Останется только "+names+". Сейчас сохранено серверов — "+previous+"."
+            ? "Останется только "+names+". Сейчас сохранено профилей — "+previous+"."
             : "Сохраним "+names+".";
         AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Заменить сохранённые ключи?")
             .setMessage(message+"\n\nПрежние ключи будут удалены с этого устройства.")
@@ -95,7 +95,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     }
     private void save(String[] links,String names){
         if(!Tunnel.state.idle())return;
-        try{vault.save(links);Tunnel.clearError();reload();toast("Сохранено серверов — "+links.length+"\n"+names);}
+        try{vault.save(links);Tunnel.clearError();reload();toast("Сохранено профилей — "+links.length+"\n"+names);}
         catch(Exception e){toast("Не удалось сохранить доступ в Android Keystore.");}
     }
     public void importKeys(){
@@ -109,7 +109,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         field.setSaveEnabled(false);
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Ключи ARGOS")
-            .setMessage("Вставьте гостевой ключ VPS2 отдельно или до четырёх ключей из кабинета. Порт менять не нужно.")
+            .setMessage("Вставьте профили из кабинета. Для HTTP/2 и HTTP/3 нужны отдельные ключи. Гостевой ключ VPS2 импортируйте отдельно.")
             .setView(field).setPositiveButton("Импортировать",null).setNegativeButton("Отмена",null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(d->field.getText().clear());

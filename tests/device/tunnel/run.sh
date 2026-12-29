@@ -103,12 +103,18 @@ edit(java/'ConnectionProbe.java','"vpn-app.argosssss.win"','"edge.argos.test"')
 edit(java/'ConnectionProbe.java','"www.google.com"','"edge.argos.test"')
 check='void check() throws Exception {'
 edit(java/'Core.java',check,check+'\n        PositiveCheck.beforeCheck();')
+launch='pid=launch(path,tun,'
+edit(java/'Core.java',launch,'PositiveCheck.localPorts(config);\n        '+launch)
 edit(java/'Tunnel.java','HEALTH_INTERVAL=30, RETRY_INTERVAL=5','HEALTH_INTERVAL=2, RETRY_INTERVAL=1')
 m=src/'AndroidManifest.xml'
 edit(m,'<application ', '<uses-permission android:name="win.argosssss.tunprobe.TEST"/><queries><provider android:authorities="win.argosssss.tunprobe"/></queries><application android:networkSecurityConfig="@xml/trust" ')
 edit(m,'</manifest>','<instrumentation android:name=".PositiveCheck" android:targetPackage="win.argosssss.vpn"/></manifest>')
-value=str(uuid.UUID((web/'id').read_text()))
-(java/'PositiveCheck.java').write_text((here/'PositiveCheck.java').read_text().replace('@UUID@',value))
+instrumentation=(here/'PositiveCheck.java').read_text()
+for transport in ('tcp','h2','h3'):
+    value=str(uuid.UUID((web/('id-'+transport)).read_text()))
+    instrumentation=instrumentation.replace('@UUID_'+transport.upper()+'@',value)
+assert '@UUID' not in instrumentation
+(java/'PositiveCheck.java').write_text(instrumentation)
 PY
 bash "$tmp/project/build.sh"
 cp "$here/ProbeManifest.xml" "$tmp/AndroidManifest.xml"
@@ -140,13 +146,16 @@ pinstalled=yes
 adb install --no-streaming -g "${apks[0]}"
 vinstalled=yes
 adb shell wm dismiss-keyguard
-timeout 180 adb shell am instrument -w "$pkg/.PositiveCheck" | tee "$tmp/tunnel.log"
+timeout 240 adb shell am instrument -w "$pkg/.PositiveCheck" | tee "$tmp/tunnel.log"
 grep -F 'INSTRUMENTATION_CODE: -1' "$tmp/tunnel.log"
 grep -F 'cycle1=HTTPS_AND_DISCONNECT_PASS' "$tmp/tunnel.log"
 grep -F 'cycle2=HTTPS_AND_DISCONNECT_PASS' "$tmp/tunnel.log"
 grep -F 'cancel=BUTTON_INTERRUPTED_CHECK_AND_RELEASED_TUN' "$tmp/tunnel.log"
 grep -F 'recovery=BUSY_TUN_AND_SECOND_UID_HTTPS_PASS' "$tmp/tunnel.log"
 grep -F 'payload=SECOND_UID_GUEST_HTTPS_PASS' "$tmp/tunnel.log"
+grep -F 'h2=XHTTP_SECOND_UID_HTTPS_AND_DISCONNECT_PASS' "$tmp/tunnel.log"
+grep -F 'h3=XHTTP_SECOND_UID_HTTPS_AND_DISCONNECT_PASS' "$tmp/tunnel.log"
+grep -F 'fallback=H2_DOWN_TO_TCP_SECOND_UID_HTTPS_PASS' "$tmp/tunnel.log"
 grep -Fx PASS "$tmp/web/healthy"
 grep -Fx PASS "$tmp/web/probe"
 echo 'PASS second UID TUN HTTPS nonce round trip and teardown'

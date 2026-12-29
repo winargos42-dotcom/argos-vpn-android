@@ -227,17 +227,26 @@ public final class Pairing {
         if (keys.length() != 3) throw new IOException();
         JSONArray extra = response.has("extra_keys") ? response.getJSONArray("extra_keys") : new JSONArray();
         if (extra.length() > 1) throw new IOException();
-        String[] supplied = new String[keys.length() + extra.length()];
+        // Only append issued alternatives. Never derive a new endpoint from a TCP key.
+        int baseCount = keys.length() + extra.length();
+        JSONArray transports = response.has("transport_keys")
+                ? response.getJSONArray("transport_keys") : new JSONArray();
+        if (transports.length() > 2 * baseCount) throw new IOException();
+        String[] supplied = new String[baseCount + transports.length()];
         for (int i = 0; i < supplied.length; i++) {
-            Object value = i < keys.length() ? keys.get(i) : extra.get(i - keys.length());
+            Object value = i < keys.length() ? keys.get(i)
+                    : i < baseCount ? extra.get(i - keys.length()) : transports.get(i - baseCount);
             if (!(value instanceof String)) throw new IOException();
             supplied[i] = (String) value;
         }
         String[] result = Profiles.parse(String.join("\n", supplied));
         if (!Arrays.equals(result, supplied)) throw new IOException();
         String[] nodes = {"VPS2", "BLR1", "LC1", "IS1"};
-        for (int i = 0; i < result.length; i++) {
+        for (int i = 0; i < baseCount; i++) {
             if (!nodes[i].equals(Profiles.name(result[i]))) throw new IOException();
+        }
+        for (int i = baseCount; i < result.length; i++) {
+            if (!Profiles.isTransportFor(result[i], baseCount)) throw new IOException();
         }
         return result;
     }

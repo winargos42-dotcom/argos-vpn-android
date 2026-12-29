@@ -1,7 +1,7 @@
 name: Android
 on:
   push:
-    branches: [main]
+    branches: [main, 'candidate/0.1.7-xhttp']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -34,11 +34,28 @@ jobs:
           unzip -q bt.zip
           unzip -q platform.zip
           unzip -q ndk.zip 'android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/*'
+      - name: Test Android profiles, local VMess traffic and pairing
+        run: |
+          deps="$RUNNER_TEMP/argos-deps"
+          mkdir -p "$deps"
+          (
+            cd "$deps"
+            curl --retry 3 -fsSL https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar -o json.jar
+            curl --retry 3 -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip -o xray.zip
+            sha256sum --check <<'HASH'
+          dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79  json.jar
+          70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  xray.zip
+          HASH
+            unzip -q xray.zip xray
+            chmod +x xray
+          )
+          python3 -B tests/pairing/test_pairing.py "$deps/json.jar" ../buildtools/android-35/android.jar
+          python3 -B tests/profiles/test_xray.py "$deps/json.jar" "$deps/xray"
       - name: Build and verify test APK
         run: |
           unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
           bash build.sh
-          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.6-alpha.apk
+          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.7-alpha.apk
       - name: Show the signed release download
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'NOTE'

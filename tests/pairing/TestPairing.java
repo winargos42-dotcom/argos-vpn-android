@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,6 +34,64 @@ public final class TestPairing {
             Throwable cause = e.getCause();
             if (!(cause instanceof IOException || cause instanceof IllegalArgumentException)) throw e;
         }
+    }
+
+    // Derive additional cases from the synthetic TCP profiles supplied by test_pairing.py.
+    private static String variant(String link, String host, String alpn) throws Exception {
+        byte[] decoded = Base64.getDecoder().decode(link.substring("vmess://".length()));
+        JSONObject key = new JSONObject(new String(decoded, StandardCharsets.UTF_8));
+        if (host != null) key.put("add", host).put("sni", host).put("ps", "ARGOS IS1 24h");
+        if (alpn != null) key.put("net", "xhttp").put("port", "443").put("alpn", alpn);
+        return "vmess://" + Base64.getEncoder().encodeToString(key.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static JSONArray array(String... keys) {
+        JSONArray result = new JSONArray();
+        for (String key : keys) result.put(key);
+        return result;
+    }
+
+    private static void expect(Method parser, JSONObject body, long now, String[] base,
+                               String... transports) throws Exception {
+        String[] expected = Arrays.copyOf(base, base.length + transports.length);
+        System.arraycopy(transports, 0, expected, base.length, transports.length);
+        String[] result = (String[]) parser.invoke(null, body, now);
+        require(Arrays.equals(expected, result), "Pairing profile order or content changed");
+        require(Arrays.equals(result, Profiles.parse(String.join("\n", result))), "Extended vault payload changed");
+    }
+
+    private static void extended(Method parser, JSONObject response, long now, String[] links) throws Exception {
+        String is1 = variant(links[2], "vpn-is1.argosssss.win", null);
+        String[] four = {links[0], links[1], links[2], is1};
+        String[] h2 = new String[4], h3 = new String[4];
+        for (int i = 0; i < four.length; i++) {
+            h2[i] = variant(four[i], null, "h2");
+            h3[i] = variant(four[i], null, "h3");
+        }
+        // Intentionally interleave nodes and ALPN values. The server chooses their order.
+        String[] six = {h3[2], h2[1], h2[0], h3[1], h2[2], h3[0]};
+        String[] eight = {h2[3], h3[2], h2[1], h3[3], h2[0], h3[1], h2[2], h3[0]};
+        JSONObject threeNodes = new JSONObject(response.toString());
+        expect(parser, threeNodes.put("transport_keys", array()), now, links);
+        expect(parser, threeNodes.put("transport_keys", array(h2[2])), now, links, h2[2]);
+        expect(parser, threeNodes.put("transport_keys", array(six)), now, links, six);
+        JSONObject fourNodes = new JSONObject(response.toString()).put("extra_keys", array(is1));
+        expect(parser, fourNodes, now, four);
+        expect(parser, fourNodes.put("transport_keys", array()), now, four);
+        expect(parser, fourNodes.put("transport_keys", array(eight)), now, four, eight);
+
+        reject(parser, threeNodes.put("transport_keys", array(h2[3])), now);
+        reject(parser, threeNodes.put("transport_keys", array(h3[0], h2[2], h3[0])), now);
+        reject(parser, threeNodes.put("transport_keys", array(is1)), now);
+        reject(parser, threeNodes.put("transport_keys", array(six).put(h3[3])), now);
+        reject(parser, fourNodes.put("transport_keys", array(eight).put(h2[0])), now);
+        reject(parser, fourNodes.put("transport_keys", array(h3[1], links[2])), now);
+        reject(parser, fourNodes.put("transport_keys", array().put(123)), now);
+        reject(parser, fourNodes.put("transport_keys", array(h3[0] + "\n" + h2[0])), now);
+        reject(parser, new JSONObject(response.toString()).put("extra_keys", array(h2[3])), now);
+        reject(parser, new JSONObject(response.toString()).put("extra_keys", array(is1, is1)), now);
+        reject(parser, new JSONObject(response.toString()).put("keys", array(links[0], h3[1], links[2])), now);
+        reject(parser, new JSONObject(response.toString()).put("keys", array(four)), now);
     }
 
     public static void main(String[] args) throws Exception {
@@ -71,6 +130,7 @@ public final class TestPairing {
             require("vmess".equals(out.getString("protocol")), "Unexpected tunnel protocol");
             require("tls".equals(out.getJSONObject("streamSettings").getString("security")), "TLS required");
         }
+        extended(parser, response, now, links);
         reject(parser, response, response.getLong("expires_at"));
         reject(parser, response.put("keys", new JSONArray().put(links[0]).put(links[1])), now);
         reject(parser, response.put("keys", new JSONArray().put(links[0]).put(links[0]).put(links[2])), now);

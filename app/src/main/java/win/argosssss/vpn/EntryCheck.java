@@ -11,6 +11,9 @@ import javax.net.ssl.*;
 final class EntryCheck {
     private EntryCheck(){}
     static String describe(String uri,String label,Exception problem){
+        // HTTP/3 runs over UDP. A TCP handshake on the same port cannot diagnose it.
+        if(Profiles.usesQuic(uri))
+            return label+" · Не удалось проверить VPN через HTTP/3 (UDP). Попробуйте другой профиль.";
         String host=Profiles.serverHost(uri);
         int port=Profiles.serverPort(uri);
         boolean tcp=false;
@@ -29,6 +32,8 @@ final class EntryCheck {
                 ssl.setSoTimeout(5000);
                 ssl.startHandshake();
             }
+            if(Profiles.isXhttp(uri))
+                return label+" · TLS доступен. Не удалось проверить VPN через HTTP/2. Попробуйте другой профиль.";
             if(problem instanceof SSLException)
                 return label+" · HTTPS. Проверьте дату и время на телефоне.";
             if(problem instanceof SocketTimeoutException)

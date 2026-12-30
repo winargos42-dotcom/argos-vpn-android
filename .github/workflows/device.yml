@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['app/**', 'tests/device/**', '.github/workflows/device.yml', 'build.sh']
+  pull_request:
+    paths: ['app/**', 'tests/device/**', '.github/workflows/device.yml', 'build.sh']
   workflow_dispatch:
 permissions:
   contents: read

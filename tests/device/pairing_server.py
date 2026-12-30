@@ -46,18 +46,25 @@ class Scenario:
         })
 
     def post(self, path, raw):
-        case, phase = divmod(self.step, 3)
+        case, phase = divmod(self.step, 4)
         check(case in (0, 1) and path == (START if phase == 0 else EXCHANGE))
         request = json.loads(raw)
-        status, data = self.service.post(path, raw)
+        if phase == 1:
+            # A temporary gateway error must not cancel the existing request or issue a key.
+            check(request["id"] == self.ticket["id"])
+            self.pending = request
+            status, data = 503, {"error": "unavailable"}
+        else:
+            status, data = self.service.post(path, raw)
         print("active" if case == 0 else "revoked", phase, status, flush=True)
         if phase == 0:
             check(status == 200 and data["url"] == "https://t.me/SyntheticBot?start=av1_" + data["id"])
             self.ticket = data
         elif phase == 1:
-            check(request["id"] == self.ticket["id"])
+            check(status == 503)
+        elif phase == 2:
+            check(request == self.pending)
             check(status == 202 and data == {"status": "pending"})
-            self.pending = request
         else:
             check(request == self.pending)
             if case == 0:
@@ -67,20 +74,20 @@ class Scenario:
                 check(status == 403 and data == {"error": "access_inactive"})
             check(self.service.post(EXCHANGE, raw) == (410, {"error": "expired_or_used"}))
             self.ticket = self.pending = None
-        expected_reads = [(USER, n) for n in NODES] if self.step >= 2 else []
+        expected_reads = [(USER, n) for n in NODES] if self.step >= 3 else []
         check(self.trial.reads == expected_reads)
         self.step += 1
         return status, data
 
     def after_response(self):
         # Simulate the user only after the actual HTTP 202 was written.
-        if self.step in (2, 5):
+        if self.step in (3, 7):
             check(self.telegram("/start av1_" + self.ticket["id"]) == PROMPT)
             check(self.telegram("/confirm " + self.ticket["code"]) == APPROVED)
-            if self.step == 5:
+            if self.step == 7:
                 self.trial.active = False
-        if self.step == 6:
-            publish(self.state / "pass", "PASS active=200,202,200 replay=410 revoked=200,202,403 "
+        if self.step == 8:
+            publish(self.state / "pass", "PASS active=200,503,202,200 replay=410 revoked=200,503,202,403 "
                     "revoked_replay=410 same_verifier=true key_reads=3")
 
 

@@ -46,6 +46,34 @@ public final class PairingCheck extends Instrumentation {
         return f.get(instance);
     }
 
+    private static java.lang.reflect.Method pairingMethod(String name, Class<?>... types) throws Exception {
+        java.lang.reflect.Method method = Pairing.class.getDeclaredMethod(name, types);
+        method.setAccessible(true);
+        return method;
+    }
+
+    private static void checkDraftAndRetry() throws Exception {
+        String id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        String url = "https://t.me/ExampleBot?start=av1_" + id;
+        java.lang.reflect.Method draft = pairingMethod("confirmationUri", String.class, String.class, String.class);
+        require(("tg://resolve?domain=ExampleBot&text=%2Fconfirm%2000123456")
+                .equals(draft.invoke(null, id, url, "00123456")));
+        for (String bad : new String[]{url + "x", url.replace("t.me", "example.test")}) {
+            try {
+                draft.invoke(null, id, bad, "00123456");
+                throw new AssertionError();
+            } catch (java.lang.reflect.InvocationTargetException expected) {
+                require(expected.getCause() instanceof java.io.IOException);
+            }
+        }
+        java.lang.reflect.Method status = pairingMethod("retryableExchangeStatus", int.class);
+        for (int code : new int[]{202, 429, 502, 503, 504}) require((boolean) status.invoke(null, code));
+        for (int code : new int[]{200, 400, 403, 409, 410}) require(!(boolean) status.invoke(null, code));
+        java.lang.reflect.Method error = pairingMethod("transientExchangeError", Exception.class);
+        require((boolean) error.invoke(null, new java.net.SocketTimeoutException()));
+        require(!(boolean) error.invoke(null, new javax.net.ssl.SSLHandshakeException("fixture")));
+    }
+
     private static void checkFixture() throws Exception {
         require(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone")
                 || Build.PRODUCT.startsWith("sdk_"));
@@ -178,6 +206,7 @@ public final class PairingCheck extends Instrumentation {
         try {
             require("enroll".equals(phase) || "reopen".equals(phase));
             checkFixture();
+            checkDraftAndRetry();
             Context context = getTargetContext();
             Vault vault = new Vault(context);
             SharedPreferences prefs = context.getSharedPreferences("access", Context.MODE_PRIVATE);

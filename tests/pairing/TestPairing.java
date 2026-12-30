@@ -6,6 +6,8 @@ import java.io.InputStreamReader;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.net.SocketTimeoutException;
+import javax.net.ssl.SSLHandshakeException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -40,6 +42,16 @@ public final class TestPairing {
         Method encode = method("base64", byte[].class);
         Method validLink = method("validLink", String.class, String.class);
         Method parser = method("profiles", JSONObject.class, long.class);
+        Method draft = method("confirmationUri", String.class, String.class, String.class);
+        Method statusRetry = method("retryableExchangeStatus", int.class);
+        Method errorRetry = method("transientExchangeError", Exception.class);
+        for (int retry : new int[]{202, 429, 502, 503, 504})
+            require((boolean) statusRetry.invoke(null, retry), "Transient condition must keep pairing");
+        for (int stop : new int[]{200, 400, 401, 403, 404, 409, 410})
+            require(!(boolean) statusRetry.invoke(null, stop), "Terminal status retried");
+        require((boolean) errorRetry.invoke(null, new SocketTimeoutException()), "Socket timeout not retried");
+        require(!(boolean) errorRetry.invoke(null, new SSLHandshakeException("fixture")), "TLS error retried");
+        require(!(boolean) errorRetry.invoke(null, new IOException("invalid response")), "Malformed response retried");
         byte[] random = new byte[32];
         new SecureRandom().nextBytes(random);
         String verifier = (String) encode.invoke(null, random);
@@ -53,6 +65,26 @@ public final class TestPairing {
         require(!(boolean) validLink.invoke(null, id, url + "x"), "Mismatched Telegram ticket accepted");
         require(ticket.get("code") instanceof String && ticket.getString("code").matches("[0-9]{8}"),
                 "Eight ASCII digits required");
+        String bot = url.substring("https://t.me/".length(), url.indexOf('?'));
+        require(draft.invoke(null, id, url, "00123456").equals(
+                "tg://resolve?domain=" + bot + "&text=%2Fconfirm%2000123456"),
+                "Native draft must preserve leading zeroes and fixed destination");
+        for (String bad : new String[]{"1234567", "12345678&x=y"}) {
+            try {
+                draft.invoke(null, id, url, bad);
+                throw new AssertionError("Invalid confirmation accepted");
+            } catch (InvocationTargetException e) {
+                require(e.getCause() instanceof IOException, "Unexpected exception");
+            }
+        }
+        for (String bad : new String[]{url+"x", url.replace("https://t.me/", "https://example.test/")}) {
+            try {
+                draft.invoke(null, id, bad, "12345678");
+                throw new AssertionError("Untrusted confirmation destination accepted");
+            } catch (InvocationTargetException e) {
+                require(e.getCause() instanceof IOException, "Unexpected exception");
+            }
+        }
         int ttl = ticket.getInt("expires_in");
         require(ttl > 0 && ttl <= 300, "Unsupported ticket lifetime");
         System.out.println(new JSONObject().put("id", id).put("verifier", verifier));

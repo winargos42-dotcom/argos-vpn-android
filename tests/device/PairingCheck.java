@@ -105,7 +105,14 @@ public final class PairingCheck extends Instrumentation {
             require(secure(d.getWindow()));
             TextView message = d.findViewById(android.R.id.message);
             if (message == null) return false;
-            if (COMMAND.matcher(message.getText()).find()) return true;
+            if (message.getText().toString().contains("Вводить команды вручную не нужно")) {
+                require(!COMMAND.matcher(message.getText()).find());
+                require(d.getButton(AlertDialog.BUTTON_POSITIVE) != null
+                        && "Открыть Telegram".contentEquals(d.getButton(AlertDialog.BUTTON_POSITIVE).getText()));
+                require(d.getButton(AlertDialog.BUTTON_NEUTRAL) != null
+                        && "Подтвердить".contentEquals(d.getButton(AlertDialog.BUTTON_NEUTRAL).getText()));
+                return true;
+            }
             // A manual-import fallback is an immediate failure at this stage.
             require(d.getButton(AlertDialog.BUTTON_POSITIVE) == null
                     || !d.getButton(AlertDialog.BUTTON_POSITIVE).isShown());

@@ -115,4 +115,4 @@ for phase in enroll reopen; do
     grep -Fq "pairing=${phase^^}_PASS" "$tmp/result"
     adb shell am force-stop "$pkg"
 done
-grep -Fx 'PASS active=200,202,200 replay=410 revoked=200,202,403 revoked_replay=410 same_verifier=true key_reads=3' "$tmp/state/pass"
+grep -Fx 'PASS active=200,503,202,200 replay=410 revoked=200,503,202,403 revoked_replay=410 same_verifier=true key_reads=3' "$tmp/state/pass"

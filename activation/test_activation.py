@@ -181,6 +181,19 @@ class PairingTests(unittest.TestCase):
         request = json.dumps({"id": self.ticket["id"], "verifier": self.v}).encode()
         return self.s.post(EXCHANGE, request, want_transports=True, **opts)
 
+    def test_status_with_is1_still_requires_separate_issuance(self):
+        self.trial.nodes = (*NODES, "is1")
+        self.approved()
+        status, data = self.extended(want_is1=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(data), {"keys", "expires_at"})
+        self.assertEqual(len(data["keys"]), 3)
+
+    def test_is1_cannot_replace_a_missing_base_grant(self):
+        self.trial.nodes = (*NODES[:2], "is1")
+        self.assertEqual(self.s.telegram(self.start), NO_ACCESS)
+        self.assertEqual(self.trial.calls, [])
+
     def test_no_extra_profiles_without_capability(self):
         def unexpected(*args):
             self.trial.calls.append("unexpected")

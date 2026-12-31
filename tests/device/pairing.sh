@@ -106,7 +106,7 @@ PY
     fi
     bash "$tmp/project/build.sh"
 )
-timeout -k 5 330 adb install --no-streaming -g "$tmp/project/out/ARGOS-VPN-0.1.7-alpha.apk"
+timeout -k 5 330 adb install --no-streaming -g "$tmp/project/out/ARGOS-VPN-0.1.8-alpha.apk"
 installed=yes
 adb shell wm dismiss-keyguard
 for phase in enroll reopen extended; do
@@ -115,4 +115,4 @@ for phase in enroll reopen extended; do
     grep -Fq "pairing=${phase^^}_PASS" "$tmp/result"
     adb shell am force-stop "$pkg"
 done
-grep -Fx 'PASS active=200,202,200 replay=410 revoked=200,202,403 revoked_replay=410 same_verifier=true extended=12 key_reads=9' "$tmp/state/pass"
+grep -Fx 'PASS active=200,503,202,200 replay=410 revoked=200,503,202,403 revoked_replay=410 same_verifier=true extended=12 extended_replay=410 key_reads=9' "$tmp/state/pass"

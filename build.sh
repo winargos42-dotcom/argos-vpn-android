@@ -24,7 +24,7 @@ bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 cache=${XRAY_CACHE:-"$tools"}
 src="$root/app/src/main"
 out="$root/out"
-apk='ARGOS-VPN-0.1.7-alpha.apk'
+apk='ARGOS-VPN-0.1.8-alpha.apk'
 for part in "$jar" "$bt"/{core-lambda-stubs.jar,aapt2,d8,zipalign,apksigner} \
             "$bin"/{llvm-readelf,aarch64-linux-android28-clang,x86_64-linux-android28-clang}; do
     if [[ ! -f "$part" ]]; then echo "Missing Android build tool: $part" >&2; exit 1; fi

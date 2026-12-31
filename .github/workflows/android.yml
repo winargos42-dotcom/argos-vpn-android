@@ -1,7 +1,7 @@
 name: Android
 on:
   push:
-    branches: [main, 'candidate/0.1.7-xhttp']
+    branches: [main, 'candidate/0.1.8-telegram-xhttp']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -55,7 +55,7 @@ jobs:
         run: |
           unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
           bash build.sh
-          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.7-alpha.apk
+          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.8-alpha.apk
       - name: Show the signed release download
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'NOTE'

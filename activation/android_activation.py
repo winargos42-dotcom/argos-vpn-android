@@ -155,7 +155,7 @@ class Activation:
         status = self.trial.status(uid)
         until = status.get("until")
         if (status.get("active") is True and type(until) is int and
-                until > self.now() and set(status.get("nodes", ())) == set(NODES)):
+                until > self.now() and set(status.get("nodes", ())) in (set(NODES), set(NODES) | {"is1"})):
             return until
         return None
 

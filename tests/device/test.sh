@@ -7,12 +7,15 @@ test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 test -z "$(adb shell pm list packages win.argosssss.vpn | tr -d '\r')" || exit 1
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# The public APK is installed on its own first. release.sh verifies the
-# pinned SHA-256 and APK signature before allowing any device operation.
+# Verify the actual signed public update path on a fresh emulator.
+# release.sh checks both pinned SHA-256 values and signer before installing.
 url=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.6-alpha/ARGOS-VPN-0.1.6-alpha.apk
 curl -fsSL --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' \
     "$url" -o "$tmp/release.apk"
-bash tests/device/release.sh "$tmp/release.apk"
+oldurl=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.5-alpha/ARGOS-VPN-0.1.5-alpha.apk
+curl -fsSL --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' \
+    "$oldurl" -o "$tmp/prior.apk"
+bash tests/device/release.sh "$tmp/release.apk" "$tmp/prior.apk"
 # Pairing uses the original profile allowlist and removes its test APK before
 # the independent tunnel test below builds a different, loopback-only APK.
 bash tests/device/pairing.sh
@@ -35,7 +38,7 @@ s=m.read_text()
 m.write_text(s.replace('</manifest>','<instrumentation android:name=".DeviceCheck" android:targetPackage="win.argosssss.vpn"/></manifest>'))
 PY
 bash build.sh
-adb install -g out/ARGOS-VPN-0.1.7-alpha.apk
+adb install -g out/ARGOS-VPN-0.1.8-alpha.apk
 adb shell wm dismiss-keyguard
 timeout 85 adb shell am instrument -w win.argosssss.vpn/.DeviceCheck | tee result.log
 grep -F 'INSTRUMENTATION_CODE: -1' result.log

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Install the exact public release on an empty disposable emulator, never a phone.
 set -euo pipefail
-[[ $# == 1 && -f "$1" ]] || { echo "Usage: bash tests/device/release.sh PATH_TO_APK" >&2; exit 2; }
+[[ ( $# == 1 || $# == 2 ) && -f "$1" ]] || { echo "Usage: bash tests/device/release.sh PATH_TO_APK [PREVIOUS_APK]" >&2; exit 2; }
 apk=$(realpath -- "$1")
+prior=""
+if [[ $# == 2 ]]; then
+    [[ -f "$2" ]]
+    prior=$(realpath -- "$2")
+fi
 pkg=win.argosssss.vpn
 version=0.1.6-alpha
 digest=9f3e216bf6e8ff7b8696abf5ccea6f7db6a36ac010c05c594919f7d331255401
@@ -16,6 +21,14 @@ grep -Fx 'Signer #1 certificate SHA-256 digest: abcbc4283e5c12913d7cb0904c3842e0
 manifest=$(timeout 30 "$bt/aapt2" dump badging "$apk")
 grep -F "package: name='$pkg' versionCode='7' versionName='$version'" <<<"$manifest"
 grep -F "launchable-activity: name='$pkg.MainActivity'" <<<"$manifest"
+if [[ -n "$prior" ]]; then
+    printf '%s  %s\n' f8d5abad8f77fe49163674a7cc7229a41d2a6bf58590ffa6b7f40e925514d6de "$prior" | sha256sum --check -
+    oldsig=$(timeout 45 "$bt/apksigner" verify --verbose --print-certs "$prior")
+    grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$oldsig"
+    grep -Fx 'Signer #1 certificate SHA-256 digest: abcbc4283e5c12913d7cb0904c3842e0cd6ac1dab26bb09876027125e68343e1' <<<"$oldsig"
+    oldmanifest=$(timeout 30 "$bt/aapt2" dump badging "$prior")
+    grep -F "package: name='$pkg' versionCode='6' versionName='0.1.5-alpha'" <<<"$oldmanifest"
+fi
 
 serial=$(timeout 10 adb get-serialno | tr -d '\r')
 [[ "$serial" =~ ^emulator-[0-9]+$ ]]
@@ -43,11 +56,23 @@ cleanup() {
     device 60 uninstall "$pkg" | grep -Fx 'Success' || status=1
     exit "$status"
 }
-install_log=$(device 330 install --no-streaming "$apk")
-printf '%s\n' "$install_log"
-grep -Fxq 'Success' <<<"$install_log"
-trap cleanup EXIT
-trap 'exit 1' INT TERM
+if [[ -n "$prior" ]]; then
+    old_log=$(device 330 install --no-streaming "$prior")
+    printf '%s\n' "$old_log"
+    grep -Fxq 'Success' <<<"$old_log"
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
+    install_log=$(device 330 install --no-streaming -r "$apk")
+    printf '%s\n' "$install_log"
+    grep -Fxq 'Success' <<<"$install_log"
+    echo 'PASS signed release upgrade 0.1.5-alpha -> 0.1.6-alpha'
+else
+    install_log=$(device 330 install --no-streaming "$apk")
+    printf '%s\n' "$install_log"
+    grep -Fxq 'Success' <<<"$install_log"
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
+fi
 details=$(device 30 shell dumpsys package "$pkg")
 grep -Eq "^[[:space:]]*versionName=0[.]1[.]6-alpha[[:space:]]*$" <<<"$details"
 grep -Eq '^[[:space:]]*versionCode=7[[:space:]]' <<<"$details"

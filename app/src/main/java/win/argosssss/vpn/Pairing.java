@@ -18,6 +18,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.net.SocketTimeoutException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -88,6 +93,45 @@ public final class Pairing {
         }
     }
 
+    // Keep the short-lived pairing proof inside the selected native Telegram app.
+    // Never put it in an HTTPS link, browser, general share sheet or clipboard.
+    private void openConfirmation(String id, String url, String code) {
+        final String draft;
+        try {
+            draft = confirmationUri(id, url, code);
+        } catch (IOException invalid) {
+            Toast.makeText(host, "Заявка недействительна. Начните вход заново.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        for (String pkg : new String[]{"org.telegram.messenger", "org.telegram.messenger.web"}) {
+            try {
+                host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(draft)).setPackage(pkg));
+                return;
+            } catch (RuntimeException unavailable) {
+                // Try only the other official Android distribution, never an unscoped handler.
+            }
+        }
+        Toast.makeText(host, "Для подтверждения откройте официальный Telegram или кабинет.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private static String confirmationUri(String id, String url, String code) throws IOException {
+        if (!validLink(id, url) || !code.matches("[0-9]{8}")) throw new IOException();
+        String bot = url.substring("https://t.me/".length(), url.indexOf('?'));
+        // Both values are validated ASCII. The fixed prefix is percent-encoded.
+        return "tg://resolve?domain=" + bot + "&text=%2Fconfirm%20" + code;
+    }
+
+    private static boolean retryableExchangeStatus(int status) {
+        return status == 202 || status == 429 || status == 502 || status == 503 || status == 504;
+    }
+
+    private static boolean transientExchangeError(Exception error) {
+        return error instanceof SocketTimeoutException || error instanceof ConnectException
+                || error instanceof NoRouteToHostException || error instanceof UnknownHostException
+                || error instanceof SocketException;
+    }
+
     private void manual(String reason) {
         cancel();
         show(builder("Доступ через Telegram", reason + "\n\n" + MANUAL)
@@ -127,19 +171,22 @@ public final class Pairing {
                 ui.post(() -> {
                     if (!valid(run)) return;
                     show(builder("Подтвердите вход",
-                            "Нажмите «Telegram» → «Запустить». Если бот предложит /trial, "
-                            + "включите тест, вернитесь сюда и снова нажмите «Telegram» → «Запустить»."
-                            + "\n\nКогда бот попросит код, отправьте только ему в личном чате"
-                            + "\n\n/confirm " + code
-                            + "\n\nВернитесь в приложение за 5 минут с начала привязки.")
-                            .setPositiveButton("Telegram", null)
-                            .setNeutralButton("Кабинет", (d, b) -> {
-                                cancel();
-                                open(SITE);
-                            }));
-                    // Keep the command visible when the user returns from Telegram.
+                            "1. Нажмите «Открыть Telegram» и «Запустить» у бота. "
+                            + "Если доступ ещё не активен, включите его в боте."
+                            + "\n\n2. Вернитесь сюда и нажмите «Подтвердить». "
+                            + "В Telegram проверьте, что открыт @Argosvon_bot, и нажмите «Отправить»."
+                            + "\n\n3. Вернитесь в ARGOS VPN. Ключи загрузятся автоматически. "
+                            + "Вводить команды вручную не нужно. Заявка действует 5 минут.")
+                            .setPositiveButton("Открыть Telegram", null)
+                            .setNeutralButton("Подтвердить", null));
+                    // Neither navigation button cancels the existing pairing.
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                             .setOnClickListener(v -> open(url));
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                            .setOnClickListener(v -> {
+                                if (valid(run) && SystemClock.elapsedRealtime() < end)
+                                    openConfirmation(id, url, code);
+                            });
                     schedule(run, end, id, verifier, 3000);
                 });
             } catch (Exception ignored) {
@@ -167,7 +214,7 @@ public final class Pairing {
                 try {
                     Response response = post("exchange",
                             new JSONObject().put("id", id).put("verifier", verifier));
-                    if (response.status == 202 || response.status == 429) {
+                    if (retryableExchangeStatus(response.status)) {
                         ui.post(() -> schedule(run, end, id, verifier, response.delay));
                     } else if (response.status == 200) {
                         String[] result = profiles(response.body, System.currentTimeMillis() / 1000);
@@ -179,8 +226,12 @@ public final class Pairing {
                     } else {
                         failure(run, response.status, false);
                     }
-                } catch (Exception ignored) {
-                    failure(run, 0, false);
+                } catch (Exception error) {
+                    // Keep the same one-time request after a transient transport failure.
+                    // A consumed response still terminates on 410, never issuing twice.
+                    if (transientExchangeError(error) && !Thread.currentThread().isInterrupted())
+                        ui.post(() -> schedule(run, end, id, verifier, 5000));
+                    else failure(run, 0, false);
                 }
             }, "argos-pair-exchange");
             worker.start();
@@ -191,8 +242,8 @@ public final class Pairing {
         ui.post(() -> {
             if (!valid(run)) return;
             if (status == 403 && !starting) {
-                manual("Доступ к узлам не подтверждён. Проверьте /status у бота. "
-                        + "Если включили /trial, заново выберите «Доступ через Telegram».");
+                manual("Доступ к узлам не подтверждён. Проверьте свой доступ в кабинете или через меню бота. "
+                        + "После активации заново выберите «Доступ через Telegram».");
             } else if (status == 410) {
                 manual("Срок запроса истёк или код уже использован.");
             } else if (status == 429) {

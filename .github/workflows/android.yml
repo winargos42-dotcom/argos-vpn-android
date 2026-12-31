@@ -39,12 +39,31 @@ jobs:
           unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
           bash build.sh
           ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.6-alpha.apk
-      - name: Show the signed release download
+      - name: Prepare verified test APK artifact
+        run: bash ci/prepare-test-artifact.sh out/ARGOS-VPN-0.1.6-alpha.apk ../buildtools/android-15
+      - name: Upload verified test APK
+        id: test-apk
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ARGOS-VPN-test-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            out/test-apk/ARGOS-VPN-0.1.6-alpha-test.apk
+            out/test-apk/SHA256SUMS
+            out/test-apk/signature.txt
+            out/test-apk/manifest.txt
+            out/test-apk/build-info.json
+            out/test-apk/README.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Show test APK download and verification
+        env:
+          ARTIFACT_URL: ${{ steps.test-apk.outputs.artifact-url }}
         run: |
+          printf '### ARGOS VPN: тестовый APK\n\n[Скачать артефакт](%s)\n\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
           cat >> "$GITHUB_STEP_SUMMARY" <<'NOTE'
-          ### ARGOS VPN для телефона
-
-          [Скачать подписанный APK версии 0.1.6-alpha](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.6-alpha/ARGOS-VPN-0.1.6-alpha.apk)
-
-          Откройте скачанный APK из папки «Загрузки». Сборки для разработки остаются внутри CI.
+          В архиве: APK, SHA256SUMS, результат проверки подписи, манифест и commit сборки.
+          Подпись разработки отличается от релизной. Проверяйте на отдельном эмуляторе
+          или тестовом профиле без установленного ARGOS VPN. Не удаляйте рабочее приложение.
+          Релиз не опубликован. Авторизация и проверки TLS сохранены.
           NOTE

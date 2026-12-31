@@ -1,7 +1,7 @@
 name: Emulator smoke test
 on:
   push:
-    branches: [main, 'candidate/0.1.8-telegram-xhttp']
+    branches: [main, 'verify/0.1.8-upgrade']
     paths: ['app/**', 'tests/device/**', '.github/workflows/device.yml', 'build.sh']
   pull_request:
     paths: ['app/**', 'tests/device/**', '.github/workflows/device.yml', 'build.sh']

@@ -1,7 +1,7 @@
 name: Android
 on:
   push:
-    branches: [main, 'candidate/0.1.8-telegram-xhttp']
+    branches: [main, 'verify/0.1.8-upgrade']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -61,7 +61,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'NOTE'
           ### ARGOS VPN для телефона
 
-          [Скачать подписанный APK версии 0.1.6-alpha](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.6-alpha/ARGOS-VPN-0.1.6-alpha.apk)
+          [Скачать подписанный APK версии 0.1.8-alpha](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.8-alpha/ARGOS-VPN-0.1.8-alpha.apk)
 
           Откройте скачанный APK из папки «Загрузки». Сборки для разработки остаются внутри CI.
           NOTE

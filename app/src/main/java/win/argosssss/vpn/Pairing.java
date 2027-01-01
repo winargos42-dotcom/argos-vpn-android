@@ -35,11 +35,14 @@ import javax.net.ssl.HttpsURLConnection;
 public final class Pairing {
     private static final String SITE = "https://vpn-app.argosssss.win/";
     private static final String API = SITE + "api/android/";
+    private static final String CABINET = "https://t.me/Argosvon_bot?start=vpn";
     private static final String MANUAL =
-            "Войдите в кабинет через Telegram и скопируйте ключи. "
-            + "Затем вернитесь в ARGOS VPN и выберите «Импорт ключей».";
+            "Откройте бота и нажмите «Открыть ARGOS VPN», чтобы проверить подписку.";
     private final Activity host;
-    private final Consumer<String[]> onKeys;
+    public interface Verified {
+        void receive(String[] links, long requestEnds, long expiresAt);
+    }
+    private final Verified onKeys;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Thread worker;
     private AlertDialog dialog;
@@ -70,6 +73,10 @@ public final class Pairing {
     }
 
     public Pairing(Activity activity, Consumer<String[]> onKeys) {
+        this(activity, (links, end, expiresAt) -> onKeys.accept(links));
+    }
+
+    public Pairing(Activity activity, Verified onKeys) {
         this.host = activity;
         this.onKeys = onKeys;
     }
@@ -134,6 +141,13 @@ public final class Pairing {
         return null;
     }
 
+    // Only the public bot menu may fall back to an HTTPS handler. It has no ticket.
+    public void cabinet() {
+        if (closed || host.isFinishing() || host.isDestroyed()) return;
+        if (openTelegram("tg://resolve?domain=Argosvon_bot&start=vpn", null) == null)
+            open(CABINET);
+    }
+
     private static String startUri(String id, String url) throws IOException {
         if (!validLink(id, url)) throw new IOException();
         return "tg://resolve?domain=" + url.substring("https://t.me/".length())
@@ -178,9 +192,9 @@ public final class Pairing {
                     + "Сверьте номер в сообщении бота и нажмите «Подтвердить вход» под ним. "
                     + "Вернитесь в ARGOS VPN. Набирать или отправлять сообщения не нужно.";
         } else if ("waiting_bot".equals(p.phase)) {
-            info = "Бот пока не получил заявку. Откройте его снова и нажмите «Запустить», "
-                    + "если Telegram предложит. Если бот сообщил о неактивном доступе, "
-                    + "проверьте подписку в кабинете.";
+            info = "Бот пока не получил заявку. Если Telegram показывает «Соединение…», "
+                    + "дождитесь связи. Затем нажмите «Снова открыть бота» и, если нужно, «Запустить». "
+                    + "При неактивном доступе проверьте подписку в кабинете.";
         } else if ("waiting_approval".equals(p.phase)) {
             info = "Бот получил заявку. В последнем сообщении @" + p.bot
                     + " сверьте номер " + p.number + " и нажмите «Подтвердить вход». "
@@ -192,10 +206,10 @@ public final class Pairing {
             info = "Проверяем подтверждение. После нажатия кнопки в сообщении бота "
                     + "профили загрузятся автоматически.";
         }
-        AlertDialog.Builder page = builder(title, info + "\n\nЗаявка действует 5 минут.")
+        AlertDialog.Builder page = builder(title, info + "\n\nЗаявка действует до 5 минут.")
                 .setPositiveButton(p.pkg == null ? "Открыть Telegram" : "Снова открыть бота", null);
         if ("waiting_bot".equals(p.phase))
-            page.setNeutralButton("Кабинет", (d, b) -> { cancel(); open(SITE); });
+            page.setNeutralButton("Кабинет", (d, b) -> { cancel(); cabinet(); });
         show(page);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             if (!valid(run) || pending != p) return;
@@ -234,9 +248,9 @@ public final class Pairing {
     private void manual(String reason) {
         cancel();
         show(builder("Доступ через Telegram", reason + "\n\n" + MANUAL)
-                .setPositiveButton("Открыть кабинет", (d, b) -> {
+                .setPositiveButton("Открыть бота", (d, b) -> {
                     cancel();
-                    open(SITE);
+                    cabinet();
                 }));
     }
 
@@ -312,6 +326,7 @@ public final class Pairing {
                         ui.post(() -> retry(run, p, phase, response.delay));
                     } else if (response.status == 200) {
                         String[] result = profiles(response.body, System.currentTimeMillis() / 1000);
+                        long expiresAt = response.body.getLong("expires_at");
                         ui.post(() -> {
                             if (!valid(run) || pending != p) return;
                             if (SystemClock.elapsedRealtime() >= p.end) {
@@ -319,7 +334,7 @@ public final class Pairing {
                                 return;
                             }
                             cancel();
-                            onKeys.accept(result);
+                            onKeys.receive(result, p.end, expiresAt);
                         });
                     } else {
                         failure(run, response.status, false);
@@ -351,7 +366,10 @@ public final class Pairing {
                 manual("Доступ к узлам не подтверждён. Проверьте свой доступ в кабинете или через меню бота. "
                         + "После активации заново выберите «Доступ через Telegram».");
             } else if (status == 410) {
-                restart("Заявка отменена, уже использована или истекла.");
+                if (!starting && pending != null && "network".equals(pending.phase))
+                    restart("После сбоя сети получить профили не удалось. Заявка уже закрыта. Начните вход заново.");
+                else
+                    restart("Заявка отменена, уже использована или истекла.");
             } else if (status == 429) {
                 manual("Слишком много запросов. Повторите вход позже.");
             } else if (starting && status == 400) {
@@ -431,7 +449,10 @@ public final class Pairing {
             http.setUseCaches(false);
             http.setRequestMethod("POST");
             http.setConnectTimeout(7000);
-            http.setReadTimeout(7000);
+            // A successful exchange consumes its one-time proof before the response
+            // reaches Android. Allow a slow response without replaying the request.
+            // The monotonic deadline and the profile expiry checks still apply.
+            http.setReadTimeout("exchange".equals(operation) ? 20000 : 7000);
             http.setDoOutput(true);
             http.setRequestProperty("Content-Type", "application/json");
             http.setRequestProperty("Accept", "application/json");

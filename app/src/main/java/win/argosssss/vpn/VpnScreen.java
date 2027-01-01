@@ -31,6 +31,7 @@ public final class VpnScreen {
         void cancel();
         void importKeys();
         void activate();
+        void cabinet();
         void selectNode(int index);
         void forget();
     }
@@ -43,7 +44,7 @@ public final class VpnScreen {
     private final Activity host;
     private final Actions actions;
     private final FrameLayout root;
-    private final LinearLayout toggle, autoRetry, server, telegram, importer, remove;
+    private final LinearLayout toggle, autoRetry, server, importer, remove;
     private final TextView statusLabel, detailLabel, toggleLabel, serverLabel;
     private final Dial dial;
     private final ProgressBar spinner;
@@ -167,9 +168,12 @@ public final class VpnScreen {
         nodeParams.bottomMargin = dp(12);
         page.addView(server, nodeParams);
 
-        telegram = actionRow(Symbol.PLANE, "Доступ через Telegram", BLUE, TILE);
+        LinearLayout telegram = actionRow(Symbol.PLANE, "Доступ через Telegram", BLUE, TILE);
         telegram.setOnClickListener(v -> this.actions.activate());
         page.addView(telegram, MATCH, WRAP);
+        LinearLayout cabinet = actionRow(Symbol.PLANE, "Бот и подписка", SUB, 0);
+        cabinet.setOnClickListener(v -> this.actions.cabinet());
+        page.addView(cabinet, MATCH, WRAP);
         importer = actionRow(Symbol.IMPORT, "Импорт ключей", SUB, 0);
         importer.setOnClickListener(v -> this.actions.importKeys());
         page.addView(importer, MATCH, WRAP);
@@ -219,8 +223,7 @@ public final class VpnScreen {
         server.setFocusable(selectable);
         server.getChildAt(2).setVisibility(selectable ? View.VISIBLE : View.GONE);
         server.setContentDescription("Сервер. " + node);
-        telegram.setEnabled(!busy);
-        telegram.setAlpha(busy ? 0.55f : 1f);
+        // Login and the public bot menu never modify a running tunnel.
     }
 
     private void chooseServer() {

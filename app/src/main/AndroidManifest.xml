@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="win.argosssss.vpn" android:versionCode="12" android:versionName="0.1.11-test">
+    package="win.argosssss.vpn" android:versionCode="13" android:versionName="0.1.12-test">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>

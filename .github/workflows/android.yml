@@ -16,8 +16,11 @@ jobs:
           persist-credentials: false
       - name: Test connection fallback
         run: bash tests/connection/run.sh
-      - name: Test pairing
-        run: python3 -B -m unittest discover -s activation -v
+      - name: Test pairing and profile replacement with an active VPN
+        run: |
+          python3 -B -m unittest discover -s activation -v
+          python3 -B tests/pairing/test_active_vpn.py
+          python3 -B tests/pairing/test_telegram_dispatch.py
       - name: Prepare pinned Android SDK and NDK
         run: |
           mkdir -p ../buildtools
@@ -55,13 +58,13 @@ jobs:
         run: |
           unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
           bash build.sh
-          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.11-test.apk
+          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.12-test.apk
       - name: Show the signed release download
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'NOTE'
           ### ARGOS VPN для телефона
 
-          [Скачать подписанный APK версии 0.1.11-test](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.11-test/ARGOS-VPN-0.1.11-test.apk)
+          [Скачать подписанный APK версии 0.1.12-test](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.12-test/ARGOS-VPN-0.1.12-test.apk)
 
           Откройте скачанный APK из папки «Загрузки». Сборки для разработки остаются внутри CI.
           NOTE

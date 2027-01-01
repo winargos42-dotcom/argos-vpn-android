@@ -13,12 +13,34 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     private VpnScreen screen;
     private Vault vault;
     private Pairing pairing;
+    // A verified result can wait in memory only until the original deadlines.
+    // No links are written to savedInstanceState or to the currently running tunnel.
+    private static final class Review {
+        final String[] links;
+        final long end, expires;
+        Review(String[] links,long end,long expires){
+            this.links=links;this.end=end;this.expires=expires;
+        }
+        boolean valid(){
+            return SystemClock.elapsedRealtime()<end && System.currentTimeMillis()/1000<expires;
+        }
+    }
+    private Review review;
+    private AlertDialog replacement;
+    private boolean foreground;
+    private final Runnable expireReview=()->{
+        if(review!=null && !review.valid())endReview("Срок заявки истёк. Сохранённые профили не изменились.");
+    };
     private String[] nodes=new String[0];
     private int choice;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private Tunnel.State last;
     private final Runnable refresh=new Runnable(){
-        public void run(){ if (last!=Tunnel.state) draw(); ui.postDelayed(this,450); }
+        public void run(){
+            if(last!=Tunnel.state)draw();
+            checkReview();
+            ui.postDelayed(this,450);
+        }
     };
     public void onCreate(Bundle b){
         super.onCreate(b);
@@ -26,20 +48,27 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         screen=new VpnScreen(this,this);
         setContentView(screen.view());
         vault=new Vault(this);
-        pairing=new Pairing(this,this::accept);
+        pairing=new Pairing(this,this::confirmed);
         reload();
-        pairing.restore(getLastNonConfigurationInstance(), b!=null && b.getBoolean("pairingInterrupted"));
+        Object retained=getLastNonConfigurationInstance();
+        if(retained instanceof Review)hold((Review)retained);
+        else pairing.restore(retained, b!=null && b.getBoolean("pairingInterrupted"));
     }
-    public Object onRetainNonConfigurationInstance(){return pairing.retain();}
+    public Object onRetainNonConfigurationInstance(){return review!=null?review:pairing.retain();}
     protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
-        out.putBoolean("pairingInterrupted",pairing.inProgress());
+        out.putBoolean("pairingInterrupted",review!=null || pairing.inProgress());
     }
-    protected void onResume(){super.onResume();pairing.foreground(true);}
-    protected void onPause(){pairing.foreground(false);super.onPause();}
+    protected void onResume(){super.onResume();foreground=true;pairing.foreground(true);checkReview();}
+    protected void onPause(){foreground=false;pairing.foreground(false);super.onPause();}
     protected void onStart(){super.onStart();ui.post(refresh);}
     protected void onStop(){ui.removeCallbacks(refresh);super.onStop();}
-    protected void onDestroy(){pairing.close();super.onDestroy();}
+    protected void onDestroy(){
+        ui.removeCallbacks(expireReview);
+        if(replacement!=null)replacement.dismiss();
+        review=null;
+        pairing.close();super.onDestroy();
+    }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void reload(){
         try{
@@ -61,6 +90,8 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         if(detail.isEmpty())detail=nodes.length==0 ? "Получите доступ через Telegram или импортируйте гостевой ключ." :
             nodes.length==2 && choice==0 ? "Сохранён сервер "+nodes[1]+"." :
             choice==0 ? "Выберем доступный сервер при подключении." : "Выбран сервер "+nodes[choice]+".";
+        if(review!=null && !s.idle())
+            detail+="\nВход подтверждён. Новые профили можно сохранить после отключения VPN, пока действует заявка.";
         screen.render(s.title,detail,s.connected,s.busy,nodes,choice);
     }
     public void selectNode(int index){
@@ -77,37 +108,98 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
     }
     public void forget(){
         if(!Tunnel.state.idle())return;
+        endReview(null);
         try{vault.clear();Tunnel.clearError();reload();}catch(Exception e){toast("Не удалось удалить ключи.");}
     }
+    public void cabinet(){
+        if(foreground)pairing.cabinet();
+    }
     public void activate(){
-        if(!Tunnel.state.idle()){toast("Сначала отключите VPN.");return;}
+        if(!foreground || isFinishing() || isDestroyed())return;
+        endReview(null);
         pairing.start();
     }
-    private void accept(String[] links){
-        if(!Tunnel.state.idle() || isFinishing() || isDestroyed())return;
+    private void confirmed(String[] links,long end,long expires){
+        if(isFinishing() || isDestroyed())return;
+        Review next=new Review(links,end,expires);
+        if(!next.valid()){toast("Срок заявки истёк. Повторите вход.");return;}
+        try{
+            String[] current=vault.read();
+            if(nodes.length==0 && current.length>0)reload();
+            if(java.util.Arrays.equals(current,links)){
+                toast("Вход подтверждён. Эти профили уже сохранены.");
+                return;
+            }
+        }catch(Exception e){
+            toast("Не удалось проверить сохранённые профили. Ключи не изменены.");
+            return;
+        }
+        hold(next);
+        if(foreground && !Tunnel.state.idle())toast("Вход подтверждён. VPN продолжает работать с прежними ключами.");
+        checkReview();
+    }
+    private void hold(Review next){
+        review=next;
+        ui.removeCallbacks(expireReview);
+        long left=Math.min(next.end-SystemClock.elapsedRealtime(),
+                Math.max(0,Math.min(300,next.expires-System.currentTimeMillis()/1000))*1000);
+        ui.postDelayed(expireReview,Math.max(0,left));
+        draw();
+    }
+    private void endReview(String notice){
+        if(review==null)return;
+        review=null;
+        ui.removeCallbacks(expireReview);
+        if(replacement!=null){replacement.dismiss();replacement=null;}
+        if(!isFinishing() && !isDestroyed()){
+            draw();
+            if(notice!=null && foreground)toast(notice);
+        }
+    }
+    private void checkReview(){
+        if(review==null || !foreground || isFinishing() || isDestroyed())return;
+        if(!review.valid()){expireReview.run();return;}
+        if(Tunnel.state.idle() && replacement==null)accept(review.links,review);
+    }
+    private void accept(String[] links,Review approved){
+        if(!Tunnel.state.idle() || !foreground || isFinishing() || isDestroyed())return;
         // Only canonical display names may reach a dialog or a toast.
         String[] labels=new String[links.length];
         try{for(int i=0;i<links.length;i++)labels[i]=Profiles.name(links[i]);}
-        catch(Exception e){toast("Не удалось проверить полученные профили.");return;}
+        catch(Exception e){endReview(null);toast("Не удалось проверить полученные профили.");return;}
         String names=TextUtils.join(", ",labels);
-        if(nodes.length==0){save(links,names);return;}
         int previous=nodes.length-1;
+        // A transient Keystore error also clears the labels. Never assume an empty Vault.
+        if(nodes.length==0){
+            try{previous=vault.read().length;}
+            catch(Exception unreadable){previous=-1;} // Require explicit replacement.
+        }
+        if(previous==0){save(links,names,approved);return;}
         String message=links.length==1 && previous>1
             ? "Останется только "+names+". Сейчас сохранено профилей — "+previous+"."
             : "Сохраним "+names+".";
         AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Заменить сохранённые ключи?")
             .setMessage(message+"\n\nПрежние ключи будут удалены с этого устройства.")
-            .setPositiveButton("Заменить",(d,w)->save(links,names)).setNegativeButton("Отмена",null).create();
+            .setPositiveButton("Заменить",(d,w)->{
+                replacement=null;
+                save(links,names,approved);
+            }).setNegativeButton("Отмена",(d,w)->endReview(null))
+            .setOnCancelListener(d->endReview(null)).create();
+        if(approved!=null)replacement=confirm;
         if(confirm.getWindow()!=null)confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         confirm.show();
     }
-    private void save(String[] links,String names){
-        if(!Tunnel.state.idle())return;
+    private void save(String[] links,String names,Review approved){
+        if(!foreground || isFinishing() || isDestroyed())return;
+        if(approved!=null && (approved!=review || !approved.valid())){expireReview.run();return;}
+        if(!Tunnel.state.idle()){toast("VPN работает. Сохранённые профили не изменены.");return;}
+        endReview(null);
         try{vault.save(links);Tunnel.clearError();reload();toast("Сохранено профилей — "+links.length+"\n"+names);}
         catch(Exception e){toast("Не удалось сохранить доступ в Android Keystore.");}
     }
     public void importKeys(){
         if(!Tunnel.state.idle())return;
+        endReview(null);
         EditText field=new EditText(this);
         field.setHint("vmess://…");
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16385)});
@@ -125,7 +217,7 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{
                 String[] links=Profiles.parse(field.getText().toString());
-                dialog.dismiss();accept(links);
+                dialog.dismiss();accept(links,null);
             }catch(Exception e){field.setError("Нужна полная ссылка VMess. Гостевой ключ на порту 10443 импортируйте отдельно.");}
         });
     }

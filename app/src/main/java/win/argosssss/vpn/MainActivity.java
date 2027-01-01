@@ -28,7 +28,15 @@ public final class MainActivity extends Activity implements VpnScreen.Actions {
         vault=new Vault(this);
         pairing=new Pairing(this,this::accept);
         reload();
+        pairing.restore(getLastNonConfigurationInstance(), b!=null && b.getBoolean("pairingInterrupted"));
     }
+    public Object onRetainNonConfigurationInstance(){return pairing.retain();}
+    protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        out.putBoolean("pairingInterrupted",pairing.inProgress());
+    }
+    protected void onResume(){super.onResume();pairing.foreground(true);}
+    protected void onPause(){pairing.foreground(false);super.onPause();}
     protected void onStart(){super.onStart();ui.post(refresh);}
     protected void onStop(){ui.removeCallbacks(refresh);super.onStop();}
     protected void onDestroy(){pairing.close();super.onDestroy();}

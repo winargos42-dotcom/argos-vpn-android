@@ -45,7 +45,15 @@ class _Receiver(socketserver.StreamRequestHandler):
                 return
             if not raw.endswith(b"\n"):
                 return
-            uid, text = json.loads(raw.decode("utf8"))
+            payload = json.loads(raw.decode("utf8"))
+            if isinstance(payload, dict):
+                if payload.get("kind") == "android_approval":
+                    result = self.server.service.button_event(payload)
+                    self.wfile.write(json.dumps(result).encode("utf8") + b"\n")
+                return
+            if not isinstance(payload, list) or len(payload) != 2:
+                return
+            uid, text = payload
             # The trusted bot adapter has already verified the sender and chat.
             reply = self.server.service.telegram({
                 "chat": {"type": "private", "id": uid},
@@ -147,3 +155,19 @@ def _ask(sock, cmd, preview_uid):
     if not raw.endswith(b"\n"):
         return UNAVAILABLE
     return raw[:-1].decode("utf8")
+
+
+def button_reply(event, path, *, preview_uid):
+    """Call only from telegram_button after it has verified the private update."""
+    if not isinstance(event, dict) or event.get("kind") != "android_approval":
+        return {"status": "unavailable"}
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(5)
+            sock.connect(str(path))
+            reply = json.loads(_ask(sock, event, preview_uid))
+            if isinstance(reply, dict) and isinstance(reply.get("status"), str):
+                return reply
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"status": "unavailable"}

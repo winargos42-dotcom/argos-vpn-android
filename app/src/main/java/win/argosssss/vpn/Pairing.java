@@ -31,7 +31,7 @@ import java.util.Base64;
 import java.util.function.Consumer;
 import javax.net.ssl.HttpsURLConnection;
 
-/** One transient pairing per activity. start() and close() run on the UI thread. */
+/** UI-thread owner. Only a non-persisted Pending can survive activity recreation. */
 public final class Pairing {
     private static final String SITE = "https://vpn-app.argosssss.win/";
     private static final String API = SITE + "api/android/";
@@ -45,6 +45,29 @@ public final class Pairing {
     private AlertDialog dialog;
     private boolean closed;
     private int generation;
+    private Pending pending;
+    private Runnable tick;
+    private boolean foreground;
+    private boolean checking;
+
+    private static final class Pending {
+        final String id, verifier, code, bot, launch, number;
+        final long end;
+        String pkg;
+        String phase = "";
+        long retryAt;
+        Pending(String id, String verifier, String code, String url, String label, long end)
+                throws IOException {
+            if (!code.matches("[0-9]{8}") || !label.matches("[0-9]{6}")) throw new IOException();
+            this.launch = startUri(id, url);
+            this.id = id;
+            this.verifier = verifier;
+            this.code = code;
+            this.bot = url.substring("https://t.me/".length(), url.indexOf('?'));
+            this.number = label.substring(0, 3) + " " + label.substring(3);
+            this.end = end;
+        }
+    }
 
     public Pairing(Activity activity, Consumer<String[]> onKeys) {
         this.host = activity;
@@ -57,6 +80,9 @@ public final class Pairing {
 
     private void cancel() {
         generation++;
+        pending = null;
+        checking = false;
+        tick = null;
         ui.removeCallbacksAndMessages(null);
         if (worker != null) worker.interrupt();
         worker = null;
@@ -93,8 +119,8 @@ public final class Pairing {
         }
     }
 
-    // Both steps must use the same official client. A successful intent launch
-    // says nothing about the draft or authorization. Only exchange can finish.
+    // A native bot start opens the same request from any chat state. The
+    // device verifier and proof never leave the HTTPS pairing protocol.
     private String openTelegram(String uri, String selected) {
         for (String pkg : new String[]{"org.telegram.messenger", "org.telegram.messenger.web"}) {
             if (selected != null && !selected.equals(pkg)) continue;
@@ -114,60 +140,85 @@ public final class Pairing {
                 .replace("?start=", "&start=");
     }
 
-    private void prompt(int run, long end, String bot, String launch, String draft,
-                        String pkg, boolean retry) {
-        if (!valid(run)) return;
-        if (SystemClock.elapsedRealtime() >= end) {
-            manual("Срок заявки истёк. Начните вход заново.");
-            return;
-        }
-        String title, body, action;
-        if (pkg == null) {
-            title = "Запустите бота";
-            body = "Откройте @" + bot + " и нажмите «Запустить», если Telegram предложит. "
-                    + "На этом шаге отправлять ничего не нужно. Дождитесь ответа бота. "
-                    + "Выйдите из чата стрелкой назад к списку чатов и вернитесь в ARGOS VPN.";
-            action = "Открыть Telegram";
-        } else if (!retry) {
-            title = "Подтвердите вход";
-            body = "Сначала выйдите из чата бота к списку чатов Telegram. "
-                    + "Нажмите «Подтвердить» здесь. Отправьте готовое сообщение только @"
-                    + bot + " с того же аккаунта и вернитесь в ARGOS VPN. Если поле пустое, "
-                    + "выйдите к списку чатов и вернитесь сюда.";
-            action = "Подтвердить";
-        } else {
-            title = "Ждём подтверждения";
-            body = "Если сообщение отправлено, дождитесь загрузки профилей.\n\n"
-                    + "Нет сообщения или кнопки отправки? В Telegram выйдите из чата @"
-                    + bot + " к списку чатов. Вернитесь сюда и нажмите «Повторить». "
-                    + "Отправьте готовое сообщение только этому боту. Если поле снова пустое, "
-                    + "можно войти через кабинет.";
-            action = "Повторить";
-        }
-        AlertDialog.Builder page = builder(title, body + "\n\nВводить команды вручную не нужно.")
-                .setPositiveButton(action, null);
-        if (retry) page.setNeutralButton("Кабинет", (d, b) -> manual("Вход через кабинет."));
-        show(page);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (!valid(run)) return;
-            if (SystemClock.elapsedRealtime() >= end) {
-                manual("Срок заявки истёк. Начните вход заново.");
+    public Object retain() { return pending; }
+
+    public boolean inProgress() { return pending != null || worker != null && dialog != null; }
+
+    public void restore(Object state, boolean interrupted) {
+        if (state instanceof Pending) {
+            pending = (Pending) state;
+            if (SystemClock.elapsedRealtime() >= pending.end) {
+                restart("Срок заявки истёк.");
                 return;
             }
-            String target = openTelegram(pkg == null ? launch : draft, pkg);
-            if (target == null) {
+            prompt(generation, pending);
+        } else if (interrupted) {
+            restart("Android закрыл приложение во время входа. Запросите новый номер.");
+        }
+    }
+
+    public void foreground(boolean visible) {
+        foreground = visible;
+        if (visible && pending != null && !checking)
+            schedule(generation, pending, 150);
+    }
+
+    private void restart(String reason) {
+        cancel();
+        show(builder("Вход через Telegram", reason + "\n\nСохранённые профили не изменились.")
+                .setPositiveButton("Начать заново", (d, b) -> start()));
+    }
+
+    private void prompt(int run, Pending p) {
+        if (!valid(run) || p != pending) return;
+        String title = "Заявка " + p.number;
+        String info;
+        if (p.pkg == null) {
+            info = "Откройте @" + p.bot + ". Если Telegram предложит, нажмите «Запустить». "
+                    + "Сверьте номер в сообщении бота и нажмите «Подтвердить вход» под ним. "
+                    + "Вернитесь в ARGOS VPN. Набирать или отправлять сообщения не нужно.";
+        } else if ("waiting_bot".equals(p.phase)) {
+            info = "Бот пока не получил заявку. Откройте его снова и нажмите «Запустить», "
+                    + "если Telegram предложит. Если бот сообщил о неактивном доступе, "
+                    + "проверьте подписку в кабинете.";
+        } else if ("waiting_approval".equals(p.phase)) {
+            info = "Бот получил заявку. В последнем сообщении @" + p.bot
+                    + " сверьте номер " + p.number + " и нажмите «Подтвердить вход». "
+                    + "После подтверждения вернитесь в ARGOS VPN.";
+        } else if ("network".equals(p.phase)) {
+            info = "Сейчас нет ответа от сервера. Проверка повторится автоматически. "
+                    + "Если вы уже подтвердили вход, открывать Telegram снова не нужно.";
+        } else {
+            info = "Проверяем подтверждение. После нажатия кнопки в сообщении бота "
+                    + "профили загрузятся автоматически.";
+        }
+        AlertDialog.Builder page = builder(title, info + "\n\nЗаявка действует 5 минут.")
+                .setPositiveButton(p.pkg == null ? "Открыть Telegram" : "Снова открыть бота", null);
+        if ("waiting_bot".equals(p.phase))
+            page.setNeutralButton("Кабинет", (d, b) -> { cancel(); open(SITE); });
+        show(page);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (!valid(run) || pending != p) return;
+            if (SystemClock.elapsedRealtime() >= p.end) {
+                restart("Срок заявки истёк.");
+                return;
+            }
+            String pkg = openTelegram(p.launch, p.pkg);
+            if (pkg == null) {
                 manual("Не удалось открыть официальный Telegram на этом телефоне.");
                 return;
             }
-            prompt(run, end, bot, launch, draft, target, pkg != null);
+            p.pkg = pkg;
+            p.phase = "";
+            prompt(run, p);
         });
     }
 
-    private static String confirmationUri(String id, String url, String code) throws IOException {
-        if (!validLink(id, url) || !code.matches("[0-9]{8}")) throw new IOException();
-        String bot = url.substring("https://t.me/".length(), url.indexOf('?'));
-        // Both values are validated ASCII. The fixed prefix is percent-encoded.
-        return "tg://resolve?domain=" + bot + "&text=%2Fconfirm%20" + code;
+    private void status(int run, Pending p, String phase) {
+        if (valid(run) && pending == p && p.pkg != null && !phase.equals(p.phase)) {
+            p.phase = phase;
+            prompt(run, p);
+        }
     }
 
     private static boolean retryableExchangeStatus(int status) {
@@ -203,7 +254,7 @@ public final class Pairing {
                 String challenge = base64(MessageDigest.getInstance("SHA-256")
                         .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
                 long start = SystemClock.elapsedRealtime();
-                Response response = post("start", new JSONObject().put("challenge", challenge));
+                Response response = post("start", new JSONObject().put("challenge", challenge).put("approval", "button"));
                 if (response.status != 200) {
                     failure(run, response.status, true);
                     return;
@@ -213,16 +264,19 @@ public final class Pairing {
                 String code = string(body, "code");
                 String url = string(body, "url");
                 int ttl = body.getInt("expires_in");
-                if (!validLink(id, url) || !code.matches("[0-9]{8}") || ttl < 1 || ttl > 300)
+                if (!"button".equals(string(body, "approval")) || ttl < 1 || ttl > 300)
                     throw new IOException();
-                long end = start + ttl * 1000L;
-                String launch = startUri(id, url);
-                String draft = confirmationUri(id, url, code);
-                String bot = url.substring("https://t.me/".length(), url.indexOf('?'));
+                Pending p = new Pending(id, verifier, code, url, string(body, "label"), start + ttl * 1000L);
                 ui.post(() -> {
                     if (!valid(run)) return;
-                    prompt(run, end, bot, launch, draft, null, false);
-                    schedule(run, end, id, verifier, 3000);
+                    worker = null;
+                    if (SystemClock.elapsedRealtime() >= p.end) {
+                        restart("Срок заявки истёк.");
+                        return;
+                    }
+                    pending = p;
+                    prompt(run, p);
+                    schedule(run, p, 3000);
                 });
             } catch (Exception ignored) {
                 failure(run, 0, true);
@@ -231,30 +285,39 @@ public final class Pairing {
         worker.start();
     }
 
-    private void schedule(int run, long end, String id, String verifier, long delay) {
-        if (!valid(run)) return;
-        ui.postDelayed(() -> {
-            if (!valid(run)) return;
-            if (SystemClock.elapsedRealtime() >= end) {
-                manual("Срок привязки истёк. Начните вход заново или скопируйте ключи вручную.");
+    private void schedule(int run, Pending p, long delay) {
+        if (!valid(run) || p != pending || checking || !foreground) return;
+        if (tick != null) ui.removeCallbacks(tick);
+        long now = SystemClock.elapsedRealtime();
+        long wait = Math.min(p.end - now, Math.max(delay, p.retryAt - now));
+        tick = () -> {
+            if (!valid(run) || p != pending || !foreground || checking) return;
+            if (SystemClock.elapsedRealtime() >= p.end) {
+                restart("Срок заявки истёк.");
                 return;
             }
-            // Avoid consuming a one-time response in the background.
             if (dialog == null || dialog.getWindow() == null
                     || !dialog.getWindow().getDecorView().hasWindowFocus()) {
-                schedule(run, end, id, verifier, 1000);
+                schedule(run, p, 500);
                 return;
             }
+            checking = true;
             worker = new Thread(() -> {
                 try {
-                    Response response = post("exchange",
-                            new JSONObject().put("id", id).put("verifier", verifier));
+                    Response response = post("exchange", new JSONObject().put("id", p.id)
+                            .put("verifier", p.verifier).put("code", p.code));
                     if (retryableExchangeStatus(response.status)) {
-                        ui.post(() -> schedule(run, end, id, verifier, response.delay));
+                        String phase = response.status == 202
+                                ? string(response.body, "status") : "network";
+                        ui.post(() -> retry(run, p, phase, response.delay));
                     } else if (response.status == 200) {
                         String[] result = profiles(response.body, System.currentTimeMillis() / 1000);
                         ui.post(() -> {
-                            if (!valid(run)) return;
+                            if (!valid(run) || pending != p) return;
+                            if (SystemClock.elapsedRealtime() >= p.end) {
+                                restart("Срок заявки истёк.");
+                                return;
+                            }
                             cancel();
                             onKeys.accept(result);
                         });
@@ -262,15 +325,23 @@ public final class Pairing {
                         failure(run, response.status, false);
                     }
                 } catch (Exception error) {
-                    // Keep the same one-time request after a transient transport failure.
-                    // A consumed response still terminates on 410, never issuing twice.
                     if (transientExchangeError(error) && !Thread.currentThread().isInterrupted())
-                        ui.post(() -> schedule(run, end, id, verifier, 5000));
+                        ui.post(() -> retry(run, p, "network", 5000));
                     else failure(run, 0, false);
                 }
             }, "argos-pair-exchange");
             worker.start();
-        }, delay);
+        };
+        ui.postDelayed(tick, Math.max(0, wait));
+    }
+
+    private void retry(int run, Pending p, String phase, long delay) {
+        if (!valid(run) || pending != p) return;
+        worker = null;
+        checking = false;
+        p.retryAt = SystemClock.elapsedRealtime() + delay;
+        status(run, p, phase);
+        schedule(run, p, delay);
     }
 
     private void failure(int run, int status, boolean starting) {
@@ -280,9 +351,11 @@ public final class Pairing {
                 manual("Доступ к узлам не подтверждён. Проверьте свой доступ в кабинете или через меню бота. "
                         + "После активации заново выберите «Доступ через Telegram».");
             } else if (status == 410) {
-                manual("Срок запроса истёк или код уже использован.");
+                restart("Заявка отменена, уже использована или истекла.");
             } else if (status == 429) {
                 manual("Слишком много запросов. Повторите вход позже.");
+            } else if (starting && status == 400) {
+                restart("Сервер пока не поддерживает кнопку входа. Повторите позже.");
             } else if (status == 404 || status == 503 || status == 403) {
                 manual("Автоматическая привязка сейчас недоступна.");
             } else {
@@ -293,7 +366,7 @@ public final class Pairing {
 
     private static boolean validLink(String id, String url) {
         return id.matches("[a-zA-Z0-9_-]{32}")
-                && url.matches("https://t[.]me/[A-Za-z0-9_]{2,29}[Bb][Oo][Tt][?]start=av1_" + id);
+                && url.matches("https://t[.]me/[A-Za-z0-9_]{2,29}[Bb][Oo][Tt][?]start=av2_" + id);
     }
 
     private static String base64(byte[] value) {
@@ -373,7 +446,7 @@ public final class Pairing {
             int status = http.getResponseCode();
             if (status >= 300 && status < 400) throw new IOException();
             long delay = Math.max(3, Math.min(300, http.getHeaderFieldInt("Retry-After", 3))) * 1000L;
-            if (status != 200) return new Response(status, null, delay);
+            if (status != 200 && status != 202) return new Response(status, null, delay);
             String mime = http.getContentType();
             if (mime == null || !"application/json".equalsIgnoreCase(mime.split(";", 2)[0].trim()))
                 throw new IOException();

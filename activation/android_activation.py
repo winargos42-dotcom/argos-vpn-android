@@ -142,6 +142,15 @@ class Activation:
             )""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_user
                 ON pairing(uid) WHERE approved=0 AND uid IS NOT NULL""")
+            # Only av2 rows have an approval. The trigger also cleans up old
+            # requests when legacy login, expiration or revocation removes them.
+            db.execute("""CREATE TABLE IF NOT EXISTS pairing_buttons (
+                ticket BLOB PRIMARY KEY NOT NULL, label TEXT NOT NULL,
+                nonce_hash BLOB UNIQUE)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS pairing_button_cleanup
+                AFTER DELETE ON pairing BEGIN
+                DELETE FROM pairing_buttons WHERE ticket=OLD.ticket;
+                END""")
 
     @contextlib.contextmanager
     def _transaction(self):
@@ -159,13 +168,60 @@ class Activation:
             return until
         return None
 
-    def _start(self, challenge):
+    def button_event(self, event):
+        """Private authenticated bot IPC only. Never called from a public HTTP handler."""
+        if not isinstance(event, dict) or set(event) != {"kind", "uid", "action", "value"}:
+            return {"status": "invalid"}
+        action, uid, value = event["action"], event["uid"], event["value"]
+        if (event["kind"] != "android_approval" or type(uid) is not int or not 0 < uid < 2**63
+                or action not in ("open", "approve", "cancel")
+                or not isinstance(value, str) or not ID_RE.fullmatch(value)):
+            return {"status": "invalid"}
+        with self._transaction() as db:
+            if action == "open":
+                row = db.execute("""SELECT p.*, b.label FROM pairing p
+                    JOIN pairing_buttons b USING(ticket) WHERE p.ticket=?""",
+                    (_digest("av2_" + value),)).fetchone()
+            else:
+                row = db.execute("""SELECT p.*, b.label FROM pairing p
+                    JOIN pairing_buttons b USING(ticket) WHERE b.nonce_hash=? AND p.uid=?""",
+                    (_digest(value), uid)).fetchone()
+            if not row or row["expires"] <= self.now() or row["uid"] not in (None, uid):
+                return {"status": "expired"}
+            ticket = row["ticket"]
+            if row["approved"]:
+                return {"status": "done" if action == "open" else "expired"}
+            if action == "cancel":
+                db.execute("DELETE FROM pairing WHERE ticket=?", (ticket,))
+                return {"status": "cancelled"}
+            if not self._access(uid):
+                if row["uid"] == uid:
+                    db.execute("DELETE FROM pairing WHERE ticket=?", (ticket,))
+                return {"status": "inactive"}
+            if row["expires"] <= self.now():
+                return {"status": "expired"}
+            if action == "open":
+                # A second launch replaces only the button. The original deadline,
+                # verifier, failure counter and account binding stay unchanged.
+                db.execute("DELETE FROM pairing WHERE uid=? AND approved=0 AND ticket<>?",
+                           (uid, ticket))
+                db.execute("UPDATE pairing SET uid=? WHERE ticket=?", (uid, ticket))
+                nonce = secrets.token_urlsafe(24)
+                db.execute("UPDATE pairing_buttons SET nonce_hash=? WHERE ticket=?",
+                           (_digest(nonce), ticket))
+                return {"status": "prompt", "nonce": nonce, "label": row["label"]}
+            db.execute("UPDATE pairing SET approved=1 WHERE ticket=? AND uid=?", (ticket, uid))
+            db.execute("UPDATE pairing_buttons SET nonce_hash=NULL WHERE ticket=?", (ticket,))
+            return {"status": "approved"}
+
+    def _start(self, challenge, *, button=False):
         if not _token(challenge):
             return _error(400, "bad_challenge")
         ticket = secrets.token_urlsafe(24)
         code = str(secrets.randbelow(100_000_000)).zfill(8)
         commitment = base64.urlsafe_b64decode(challenge + "=")
-        ticket_hash = _digest(ticket)
+        # Distinct namespace, so an old /start or old exchange cannot complete av2.
+        ticket_hash = _digest(("av2_" if button else "") + ticket)
         code_hash = hmac.digest(ticket_hash, code.encode("ascii"), "sha256")
         with self._transaction() as db:
             now = int(self.now())
@@ -177,6 +233,12 @@ class Activation:
                 (ticket_hash, commitment, code_hash, now + TTL)).rowcount
             if changed != 1:
                 return _error(409, "use_new_challenge")
+            if button:
+                label = str(secrets.randbelow(1_000_000)).zfill(6)
+                db.execute("INSERT INTO pairing_buttons(ticket,label) VALUES (?,?)", (ticket_hash, label))
+                return 200, {"id": ticket, "code": code, "expires_in": TTL,
+                             "label": label, "approval": "button",
+                             "url": f"https://t.me/{self.bot_name}?start=av2_{ticket}"}
         return 200, {"id": ticket, "code": code, "expires_in": TTL,
                      "url": f"https://t.me/{self.bot_name}?start=av1_{ticket}"}
 
@@ -199,7 +261,9 @@ class Activation:
     def _confirm(self, uid, code):
         with self._transaction() as db:
             row = db.execute("""SELECT ticket,code_hash,failures FROM pairing
-                WHERE uid=? AND expires>? AND approved=0""", (uid, self.now())).fetchone()
+                WHERE uid=? AND expires>? AND approved=0
+                AND NOT EXISTS (SELECT 1 FROM pairing_buttons b WHERE b.ticket=pairing.ticket)""",
+                (uid, self.now())).fetchone()
             if not row:
                 return ERROR
             ticket = row["ticket"]
@@ -232,9 +296,9 @@ class Activation:
             # Never include upstream exceptions, token values, or message text.
             return UNAVAILABLE
 
-    def _exchange(self, ticket, verifier, *, want_is1=False, want_transports=False):
+    def _exchange(self, ticket, verifier, *, button_code=None, want_is1=False, want_transports=False):
         subject = []
-        status, data = self._exchange_base(ticket, verifier, subject)
+        status, data = self._exchange_base(ticket, verifier, subject, button_code)
         if status != 200:
             return status, data
         use_extra = want_is1 and self.is1 is not None
@@ -280,16 +344,30 @@ class Activation:
             return _error(403, "access_changed")
         return status, data
 
-    def _exchange_base(self, ticket, verifier, subject):
+    def _exchange_base(self, ticket, verifier, subject, button_code=None):
         if not isinstance(ticket, str) or not ID_RE.fullmatch(ticket) or not _token(verifier):
             return _error(400, "bad_request")
-        ticket_hash = _digest(ticket)
+        ticket_hash = _digest(("av2_" if button_code is not None else "") + ticket)
         with self._transaction() as db:
             row = db.execute("SELECT * FROM pairing WHERE ticket=?", (ticket_hash,)).fetchone()
             if not row or row["expires"] <= self.now():
                 return _error(410, "expired_or_used")
             if not hmac.compare_digest(row["challenge"], _digest(verifier)):
                 return _error(403, "denied")
+            if button_code is not None:
+                if not db.execute("SELECT 1 FROM pairing_buttons WHERE ticket=?", (ticket_hash,)).fetchone():
+                    return _error(410, "expired_or_used")
+                # Keep the eight-digit proof inside the app and this HTTPS exchange.
+                # The separate six-digit label is for matching the prompt only.
+                proof = hmac.digest(ticket_hash, button_code.encode("ascii"), "sha256")
+                if not hmac.compare_digest(proof, row["code_hash"]):
+                    if row["failures"] + 1 >= MAX_ATTEMPTS:
+                        db.execute("DELETE FROM pairing WHERE ticket=?", (ticket_hash,))
+                    else:
+                        db.execute("UPDATE pairing SET failures=failures+1 WHERE ticket=?", (ticket_hash,))
+                    return _error(403, "denied")
+                if not row["approved"]:
+                    return 202, {"status": "waiting_bot" if row["uid"] is None else "waiting_approval"}
             if not row["approved"]:
                 return 202, {"status": "pending"}
             uid = row["uid"]
@@ -331,8 +409,14 @@ class Activation:
         try:
             if path == START and set(data) == {"challenge"}:
                 return self._start(data["challenge"])
-            if path == EXCHANGE and set(data) == {"id", "verifier"}:
-                return self._exchange(data["id"], data["verifier"], want_is1=want_is1,
+            if path == START and set(data) == {"challenge", "approval"} and data["approval"] == "button":
+                return self._start(data["challenge"], button=True)
+            if path == EXCHANGE and set(data) in ({"id", "verifier"}, {"id", "verifier", "code"}):
+                if "code" in data and (not isinstance(data["code"], str)
+                                       or not re.fullmatch(r"[0-9]{8}", data["code"])):
+                    return _error(400, "bad_request")
+                return self._exchange(data["id"], data["verifier"],
+                                      button_code=data.get("code"), want_is1=want_is1,
                                       want_transports=want_transports)
             return _error(400, "bad_request")
         except Exception:

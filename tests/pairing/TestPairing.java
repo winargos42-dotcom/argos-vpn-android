@@ -103,7 +103,6 @@ public final class TestPairing {
         Method encode = method("base64", byte[].class);
         Method validLink = method("validLink", String.class, String.class);
         Method parser = method("profiles", JSONObject.class, long.class);
-        Method draft = method("confirmationUri", String.class, String.class, String.class);
         Method statusRetry = method("retryableExchangeStatus", int.class);
         Method errorRetry = method("transientExchangeError", Exception.class);
         for (int retry : new int[]{202, 429, 502, 503, 504})
@@ -117,7 +116,7 @@ public final class TestPairing {
         new SecureRandom().nextBytes(random);
         String verifier = (String) encode.invoke(null, random);
         byte[] hash = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
-        System.out.println(new JSONObject().put("challenge", encode.invoke(null, hash)));
+        System.out.println(new JSONObject().put("challenge", encode.invoke(null, hash)).put("approval", "button"));
 
         JSONObject ticket = new JSONObject(in.readLine());
         String id = ticket.getString("id");
@@ -127,31 +126,24 @@ public final class TestPairing {
         require(ticket.get("code") instanceof String && ticket.getString("code").matches("[0-9]{8}"),
                 "Eight ASCII digits required");
         String bot = url.substring("https://t.me/".length(), url.indexOf('?'));
-        require(draft.invoke(null, id, url, "00123456").equals(
-                "tg://resolve?domain=" + bot + "&text=%2Fconfirm%2000123456"),
-                "Native draft must preserve leading zeroes and fixed destination");
-        for (String bad : new String[]{"1234567", "12345678&x=y"}) {
-            try {
-                draft.invoke(null, id, url, bad);
-                throw new AssertionError("Invalid confirmation accepted");
-            } catch (InvocationTargetException e) {
-                require(e.getCause() instanceof IOException, "Unexpected exception");
-            }
-        }
-        for (String bad : new String[]{url+"x", url.replace("https://t.me/", "https://example.test/")}) {
-            try {
-                draft.invoke(null, id, bad, "12345678");
-                throw new AssertionError("Untrusted confirmation destination accepted");
-            } catch (InvocationTargetException e) {
-                require(e.getCause() instanceof IOException, "Unexpected exception");
-            }
-        }
         Method launch = method("startUri", String.class, String.class);
-        System.out.println(new JSONObject().put("launch", launch.invoke(null, id, url))
-                .put("draft", draft.invoke(null, id, url, ticket.getString("code"))));
+        require("button".equals(ticket.getString("approval"))
+                && ticket.getString("label").matches("[0-9]{6}"), "Missing approval label");
+        for (String bad : new String[]{url+"x", url.replace("https://t.me/", "https://example.test/"),
+                url.replace("av2_", "av1_"), url+"&text=x"}) {
+            try {
+                launch.invoke(null, id, bad);
+                throw new AssertionError("Untrusted Telegram destination accepted");
+            } catch (InvocationTargetException e) {
+                require(e.getCause() instanceof IOException, "Unexpected exception");
+            }
+        }
+        String uri = (String) launch.invoke(null, id, url);
+        require(uri.equals("tg://resolve?domain=" + bot + "&start=av2_" + id), "Wrong bot start");
+        System.out.println(new JSONObject().put("launch", uri));
         int ttl = ticket.getInt("expires_in");
         require(ttl > 0 && ttl <= 300, "Unsupported ticket lifetime");
-        System.out.println(new JSONObject().put("id", id).put("verifier", verifier));
+        System.out.println(new JSONObject().put("id", id).put("verifier", verifier).put("code", ticket.getString("code")));
 
         JSONObject response = new JSONObject(in.readLine());
         long now = System.currentTimeMillis() / 1000;

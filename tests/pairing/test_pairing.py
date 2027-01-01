@@ -22,7 +22,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SOURCES = ROOT / "app/src/main/java/win/argosssss/vpn"
 sys.path.insert(0, str(ROOT / "activation"))
-from android_activation import APPROVED, PROMPT, Activation
+from android_activation import Activation
+from telegram_buttons import telegram_button
 
 
 HOSTS = {"vps2": "162.35.34.118", "blr1": "vpn-blr1.argosssss.win", "lc1": "vpn-lc1.argosssss.win"}
@@ -130,17 +131,34 @@ def round_trip(client, db, extended=False):
     require(not trial.calls, "Profiles fetched early")
     if extended:
         require(not extensions.issues and not extensions.calls, "Additional profiles fetched early")
-    launch, draft = (urlsplit(intents[k]) for k in ("launch", "draft"))
-    for link in (launch, draft):
-        require((link.scheme, link.netloc) == ("tg", "resolve"), "Wrong Telegram handler")
-    first, second = parse_qs(launch.query), parse_qs(draft.query)
-    require(first == {"domain": ["ExampleBot"], "start": ["av1_" + ticket["id"]]}, "Bad start")
-    require(second == {"domain": first["domain"], "text": ["/confirm " + ticket["code"]]}, "Bad draft")
-    require(service.telegram(message("/start " + first["start"][0])) == PROMPT, "Deep link failed")
-    # Same-chat navigation can discard start_text. Returning without sending
-    # must leave this exact request pending, with no profiles issued.
-    require(service.post(path, request, **options)[0] == 202 and not trial.calls, "Empty draft approved")
-    require(service.telegram(message(second["text"][0])) == APPROVED, "Retry failed")
+    launch = urlsplit(intents["launch"])
+    require((launch.scheme, launch.netloc) == ("tg", "resolve"), "Wrong Telegram handler")
+    first = parse_qs(launch.query)
+    require(first == {"domain": ["ExampleBot"], "start": ["av2_" + ticket["id"]]}, "Bad start")
+    outputs = []
+
+    def send_bot(method, **args):
+        outputs.append((method, args))
+
+    def dispatch(update):
+        require(telegram_button(update, 9001, send_bot, service.button_event), "Update ignored")
+
+    # A first launch and a return to an existing chat use the same start payload.
+    # Opening either conversation alone must not grant access.
+    for _ in range(2 if extended else 1):
+        dispatch({"message": message("/start " + first["start"][0])})
+        method, args = outputs[-1]
+        require(method == "sendMessage" and args["chat_id"] == UID, "Bot prompt missing")
+        require(ticket["label"] in args["text"].replace(" ", ""), "Wrong matching number")
+        require(service.post(path, request, **options) == (202, {"status": "waiting_approval"})
+                and not trial.calls, "Start granted access")
+    markup = args["reply_markup"]
+    dispatch({"callback_query": {
+        "id": "synthetic", "from": {"id": UID, "is_bot": False},
+        "message": {"message_id": 101, "chat": {"id": UID, "type": "private"},
+                    "from": {"id": 9001, "is_bot": True}, "reply_markup": markup},
+        "data": markup["inline_keyboard"][0][0]["callback_data"]}})
+    require(outputs[-1][0] == "editMessageText" and not trial.calls, "Confirmation failed")
     status, body = service.post(path, request, **options)
     require(status == 200 and body["expires_at"] == trial.until, "Exchange failed")
     require(service.post(path, request, **options)[0] == 410, "Ticket replay allowed")

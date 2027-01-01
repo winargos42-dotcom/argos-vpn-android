@@ -9,10 +9,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Verify the actual signed public update path on a fresh emulator.
 # release.sh checks both pinned SHA-256 values and signer before installing.
-url=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.10-test/ARGOS-VPN-0.1.10-test.apk
+url=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.11-test/ARGOS-VPN-0.1.11-test.apk
 curl -fsSL --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' \
     "$url" -o "$tmp/release.apk"
-oldurl=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.8-alpha/ARGOS-VPN-0.1.8-alpha.apk
+oldurl=https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.10-test/ARGOS-VPN-0.1.10-test.apk
 curl -fsSL --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' \
     "$oldurl" -o "$tmp/prior.apk"
 bash tests/device/release.sh "$tmp/release.apk" "$tmp/prior.apk"
@@ -38,7 +38,7 @@ s=m.read_text()
 m.write_text(s.replace('</manifest>','<instrumentation android:name=".DeviceCheck" android:targetPackage="win.argosssss.vpn"/></manifest>'))
 PY
 bash build.sh
-adb install -g out/ARGOS-VPN-0.1.10-test.apk
+adb install -g out/ARGOS-VPN-0.1.11-test.apk
 adb shell wm dismiss-keyguard
 timeout 85 adb shell am instrument -w win.argosssss.vpn/.DeviceCheck | tee result.log
 grep -F 'INSTRUMENTATION_CODE: -1' result.log

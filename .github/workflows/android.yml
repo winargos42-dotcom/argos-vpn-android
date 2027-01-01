@@ -55,13 +55,13 @@ jobs:
         run: |
           unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
           bash build.sh
-          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.10-test.apk
+          ../buildtools/android-15/apksigner verify --verbose out/ARGOS-VPN-0.1.11-test.apk
       - name: Show the signed release download
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'NOTE'
           ### ARGOS VPN для телефона
 
-          [Скачать подписанный APK версии 0.1.10-test](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.10-test/ARGOS-VPN-0.1.10-test.apk)
+          [Скачать подписанный APK версии 0.1.11-test](https://github.com/winargos42-dotcom/argos-vpn-android/releases/download/v0.1.11-test/ARGOS-VPN-0.1.11-test.apk)
 
           Откройте скачанный APK из папки «Загрузки». Сборки для разработки остаются внутри CI.
           NOTE

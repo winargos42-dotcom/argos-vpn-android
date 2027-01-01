@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "activation"))
-from android_activation import APPROVED, EXCHANGE, NODES, PROMPT, START, Activation, handle_android
+from android_activation import EXCHANGE, NODES, START, Activation, handle_android
 from test_e2e import SyntheticTrial, USER, synthetic_link
 
 
@@ -48,13 +48,6 @@ class Scenario:
         check(until == self.trial.until and self.trial.active)
         return str(uuid.uuid4())
 
-    def telegram(self, text):
-        return self.service.telegram({
-            "from": {"id": USER, "is_bot": False},
-            "chat": {"type": "private", "id": USER},
-            "text": text,
-        })
-
     def post(self, path, raw, **opts):
         check(opts == ({"want_is1": True, "want_transports": True} if path == EXCHANGE else {}))
         case, phase = divmod(self.step, 4)
@@ -62,20 +55,20 @@ class Scenario:
         request = json.loads(raw)
         if phase == 1:
             # A temporary gateway error must not cancel the existing request or issue a key.
-            check(request["id"] == self.ticket["id"])
+            check(request["id"] == self.ticket["id"] and request["code"] == self.ticket["code"])
             self.pending = request
             status, data = 503, {"error": "unavailable"}
         else:
             status, data = self.service.post(path, raw, **opts)
         print(("active", "revoked", "extended")[case], phase, status, flush=True)
         if phase == 0:
-            check(status == 200 and data["url"] == "https://t.me/SyntheticBot?start=av1_" + data["id"])
+            check(status == 200 and data["url"] == "https://t.me/SyntheticBot?start=av2_" + data["id"])
             self.ticket = data
         elif phase == 1:
             check(status == 503)
         elif phase == 2:
             check(request == self.pending)
-            check(status == 202 and data == {"status": "pending"})
+            check(status == 202 and data == {"status": "waiting_bot"})
         else:
             check(request == self.pending)
             if case == 0:
@@ -97,8 +90,12 @@ class Scenario:
     def after_response(self):
         # Simulate the user only after the actual HTTP 202 was written.
         if self.step in (3, 7, 11):
-            check(self.telegram("/start av1_" + self.ticket["id"]) == PROMPT)
-            check(self.telegram("/confirm " + self.ticket["code"]) == APPROVED)
+            prompt = self.service.button_event({"kind": "android_approval", "uid": USER,
+                                                "action": "open", "value": self.ticket["id"]})
+            check(prompt["status"] == "prompt" and prompt["label"] == self.ticket["label"])
+            answer = self.service.button_event({"kind": "android_approval", "uid": USER,
+                                                "action": "approve", "value": prompt["nonce"]})
+            check(answer["status"] == "approved")
             if self.step == 7:
                 self.trial.active = False
         if self.step == 8:

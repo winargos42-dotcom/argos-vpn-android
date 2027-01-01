@@ -9,8 +9,8 @@ if [[ $# == 2 ]]; then
     prior=$(realpath -- "$2")
 fi
 pkg=win.argosssss.vpn
-version=0.1.10-test
-digest=adb1614da52aa150702b197c33c614367be658536191d0a67dfed978b3e38766
+version=0.1.11-test
+digest=eef9e092bc126d9838f6453f5191cb6a12bc4b17b16d556167ef7dac1452cd00
 root=$(cd "$(dirname "$0")/../.." && pwd)
 bt="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0"
 if [[ ! -x "$bt/apksigner" ]]; then bt="$root/../buildtools/android-15"; fi
@@ -19,15 +19,15 @@ signature=$(timeout 45 "$bt/apksigner" verify --verbose --print-certs "$apk")
 grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$signature"
 grep -Fx 'Signer #1 certificate SHA-256 digest: abcbc4283e5c12913d7cb0904c3842e0cd6ac1dab26bb09876027125e68343e1' <<<"$signature"
 manifest=$(timeout 30 "$bt/aapt2" dump badging "$apk")
-grep -F "package: name='$pkg' versionCode='11' versionName='$version'" <<<"$manifest"
+grep -F "package: name='$pkg' versionCode='12' versionName='$version'" <<<"$manifest"
 grep -F "launchable-activity: name='$pkg.MainActivity'" <<<"$manifest"
 if [[ -n "$prior" ]]; then
-    printf '%s  %s\n' d647fbb8c36b96f7594d8b62d5a438dc3320deebda7c1e10eb2803535df2f2f2 "$prior" | sha256sum --check -
+    printf '%s  %s\n' adb1614da52aa150702b197c33c614367be658536191d0a67dfed978b3e38766 "$prior" | sha256sum --check -
     oldsig=$(timeout 45 "$bt/apksigner" verify --verbose --print-certs "$prior")
     grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$oldsig"
     grep -Fx 'Signer #1 certificate SHA-256 digest: abcbc4283e5c12913d7cb0904c3842e0cd6ac1dab26bb09876027125e68343e1' <<<"$oldsig"
     oldmanifest=$(timeout 30 "$bt/aapt2" dump badging "$prior")
-    grep -F "package: name='$pkg' versionCode='9' versionName='0.1.8-alpha'" <<<"$oldmanifest"
+    grep -F "package: name='$pkg' versionCode='11' versionName='0.1.10-test'" <<<"$oldmanifest"
 fi
 
 serial=$(timeout 10 adb get-serialno | tr -d '\r')
@@ -65,7 +65,7 @@ if [[ -n "$prior" ]]; then
     install_log=$(device 330 install --no-streaming -r "$apk")
     printf '%s\n' "$install_log"
     grep -Fxq 'Success' <<<"$install_log"
-    echo 'PASS signed release upgrade 0.1.8-alpha -> 0.1.10-test'
+    echo 'PASS signed release upgrade 0.1.10-test -> 0.1.11-test'
 else
     install_log=$(device 330 install --no-streaming "$apk")
     printf '%s\n' "$install_log"
@@ -74,8 +74,8 @@ else
     trap 'exit 1' INT TERM
 fi
 details=$(device 30 shell dumpsys package "$pkg")
-grep -Eq "^[[:space:]]*versionName=0[.]1[.]10-test[[:space:]]*$" <<<"$details"
-grep -Eq '^[[:space:]]*versionCode=11[[:space:]]' <<<"$details"
+grep -Eq "^[[:space:]]*versionName=0[.]1[.]11-test[[:space:]]*$" <<<"$details"
+grep -Eq '^[[:space:]]*versionCode=12[[:space:]]' <<<"$details"
 device 20 shell wm dismiss-keyguard
 launch=$(device 80 shell am start -W -n "$pkg/.MainActivity")
 grep -Fx 'Status: ok' <<<"$launch"

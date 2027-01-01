@@ -52,15 +52,14 @@ public final class PairingCheck extends Instrumentation {
         return method;
     }
 
-    private static void checkDraftAndRetry() throws Exception {
+    private static void checkStartAndRetry() throws Exception {
         String id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        String url = "https://t.me/ExampleBot?start=av1_" + id;
-        java.lang.reflect.Method draft = pairingMethod("confirmationUri", String.class, String.class, String.class);
-        require(("tg://resolve?domain=ExampleBot&text=%2Fconfirm%2000123456")
-                .equals(draft.invoke(null, id, url, "00123456")));
+        String url = "https://t.me/ExampleBot?start=av2_" + id;
+        java.lang.reflect.Method launch = pairingMethod("startUri", String.class, String.class);
+        require(("tg://resolve?domain=ExampleBot&start=av2_" + id).equals(launch.invoke(null, id, url)));
         for (String bad : new String[]{url + "x", url.replace("t.me", "example.test")}) {
             try {
-                draft.invoke(null, id, bad, "00123456");
+                launch.invoke(null, id, bad);
                 throw new AssertionError();
             } catch (java.lang.reflect.InvocationTargetException expected) {
                 require(expected.getCause() instanceof java.io.IOException);
@@ -133,11 +132,11 @@ public final class PairingCheck extends Instrumentation {
             require(secure(d.getWindow()));
             TextView message = d.findViewById(android.R.id.message);
             if (message == null) return false;
-            if (message.getText().toString().contains("Вводить команды вручную не нужно")) {
+            if (message.getText().toString().contains("Набирать или отправлять сообщения не нужно")) {
                 require(!COMMAND.matcher(message.getText()).find());
                 require(d.getButton(AlertDialog.BUTTON_POSITIVE) != null
                         && "Открыть Telegram".contentEquals(d.getButton(AlertDialog.BUTTON_POSITIVE).getText()));
-                require(message.getText().toString().contains("к списку чатов")
+                require(message.getText().toString().contains("Подтвердить вход")
                         && !message.getText().toString().contains("Отправить"));
                 return true;
             }
@@ -228,7 +227,7 @@ public final class PairingCheck extends Instrumentation {
         try {
             require("enroll".equals(phase) || "reopen".equals(phase) || "extended".equals(phase));
             checkFixture();
-            checkDraftAndRetry();
+            checkStartAndRetry();
             Context context = getTargetContext();
             Vault vault = new Vault(context);
             SharedPreferences prefs = context.getSharedPreferences("access", Context.MODE_PRIVATE);

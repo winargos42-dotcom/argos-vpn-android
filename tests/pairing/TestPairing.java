@@ -146,6 +146,9 @@ public final class TestPairing {
                 require(e.getCause() instanceof IOException, "Unexpected exception");
             }
         }
+        Method launch = method("startUri", String.class, String.class);
+        System.out.println(new JSONObject().put("launch", launch.invoke(null, id, url))
+                .put("draft", draft.invoke(null, id, url, ticket.getString("code"))));
         int ttl = ticket.getInt("expires_in");
         require(ttl > 0 && ttl <= 300, "Unsupported ticket lifetime");
         System.out.println(new JSONObject().put("id", id).put("verifier", verifier));

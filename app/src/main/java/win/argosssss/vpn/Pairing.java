@@ -93,26 +93,74 @@ public final class Pairing {
         }
     }
 
-    // Keep the short-lived pairing proof inside the selected native Telegram app.
-    // Never put it in an HTTPS link, browser, general share sheet or clipboard.
-    private void openConfirmation(String id, String url, String code) {
-        final String draft;
-        try {
-            draft = confirmationUri(id, url, code);
-        } catch (IOException invalid) {
-            Toast.makeText(host, "Заявка недействительна. Начните вход заново.", Toast.LENGTH_LONG).show();
-            return;
-        }
+    // Both steps must use the same official client. A successful intent launch
+    // says nothing about the draft or authorization. Only exchange can finish.
+    private String openTelegram(String uri, String selected) {
         for (String pkg : new String[]{"org.telegram.messenger", "org.telegram.messenger.web"}) {
+            if (selected != null && !selected.equals(pkg)) continue;
             try {
-                host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(draft)).setPackage(pkg));
-                return;
+                host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(pkg));
+                return pkg;
             } catch (RuntimeException unavailable) {
-                // Try only the other official Android distribution, never an unscoped handler.
+                // Never expose the proof to a browser, clipboard or implicit handler.
             }
         }
-        Toast.makeText(host, "Для подтверждения откройте официальный Telegram или кабинет.",
-                Toast.LENGTH_LONG).show();
+        return null;
+    }
+
+    private static String startUri(String id, String url) throws IOException {
+        if (!validLink(id, url)) throw new IOException();
+        return "tg://resolve?domain=" + url.substring("https://t.me/".length())
+                .replace("?start=", "&start=");
+    }
+
+    private void prompt(int run, long end, String bot, String launch, String draft,
+                        String pkg, boolean retry) {
+        if (!valid(run)) return;
+        if (SystemClock.elapsedRealtime() >= end) {
+            manual("Срок заявки истёк. Начните вход заново.");
+            return;
+        }
+        String title, body, action;
+        if (pkg == null) {
+            title = "Запустите бота";
+            body = "Откройте @" + bot + " и нажмите «Запустить», если Telegram предложит. "
+                    + "На этом шаге отправлять ничего не нужно. Дождитесь ответа бота. "
+                    + "Выйдите из чата стрелкой назад к списку чатов и вернитесь в ARGOS VPN.";
+            action = "Открыть Telegram";
+        } else if (!retry) {
+            title = "Подтвердите вход";
+            body = "Сначала выйдите из чата бота к списку чатов Telegram. "
+                    + "Нажмите «Подтвердить» здесь. Отправьте готовое сообщение только @"
+                    + bot + " с того же аккаунта и вернитесь в ARGOS VPN. Если поле пустое, "
+                    + "выйдите к списку чатов и вернитесь сюда.";
+            action = "Подтвердить";
+        } else {
+            title = "Ждём подтверждения";
+            body = "Если сообщение отправлено, дождитесь загрузки профилей.\n\n"
+                    + "Нет сообщения или кнопки отправки? В Telegram выйдите из чата @"
+                    + bot + " к списку чатов. Вернитесь сюда и нажмите «Повторить». "
+                    + "Отправьте готовое сообщение только этому боту. Если поле снова пустое, "
+                    + "можно войти через кабинет.";
+            action = "Повторить";
+        }
+        AlertDialog.Builder page = builder(title, body + "\n\nВводить команды вручную не нужно.")
+                .setPositiveButton(action, null);
+        if (retry) page.setNeutralButton("Кабинет", (d, b) -> manual("Вход через кабинет."));
+        show(page);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (!valid(run)) return;
+            if (SystemClock.elapsedRealtime() >= end) {
+                manual("Срок заявки истёк. Начните вход заново.");
+                return;
+            }
+            String target = openTelegram(pkg == null ? launch : draft, pkg);
+            if (target == null) {
+                manual("Не удалось открыть официальный Telegram на этом телефоне.");
+                return;
+            }
+            prompt(run, end, bot, launch, draft, target, pkg != null);
+        });
     }
 
     private static String confirmationUri(String id, String url, String code) throws IOException {
@@ -168,25 +216,12 @@ public final class Pairing {
                 if (!validLink(id, url) || !code.matches("[0-9]{8}") || ttl < 1 || ttl > 300)
                     throw new IOException();
                 long end = start + ttl * 1000L;
+                String launch = startUri(id, url);
+                String draft = confirmationUri(id, url, code);
+                String bot = url.substring("https://t.me/".length(), url.indexOf('?'));
                 ui.post(() -> {
                     if (!valid(run)) return;
-                    show(builder("Подтвердите вход",
-                            "1. Нажмите «Открыть Telegram» и «Запустить» у бота. "
-                            + "Если доступ ещё не активен, включите его в боте."
-                            + "\n\n2. Вернитесь сюда и нажмите «Подтвердить». "
-                            + "В Telegram проверьте, что открыт @Argosvon_bot, и нажмите «Отправить»."
-                            + "\n\n3. Вернитесь в ARGOS VPN. Ключи загрузятся автоматически. "
-                            + "Вводить команды вручную не нужно. Заявка действует 5 минут.")
-                            .setPositiveButton("Открыть Telegram", null)
-                            .setNeutralButton("Подтвердить", null));
-                    // Neither navigation button cancels the existing pairing.
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                            .setOnClickListener(v -> open(url));
-                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                            .setOnClickListener(v -> {
-                                if (valid(run) && SystemClock.elapsedRealtime() < end)
-                                    openConfirmation(id, url, code);
-                            });
+                    prompt(run, end, bot, launch, draft, null, false);
                     schedule(run, end, id, verifier, 3000);
                 });
             } catch (Exception ignored) {

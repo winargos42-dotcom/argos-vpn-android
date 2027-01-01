@@ -205,6 +205,18 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(set(data), {"keys", "expires_at"})
         self.assertNotIn("unexpected", self.trial.calls)
 
+    def test_is1_timeout_preserves_three_grants(self):
+        def offline(*args):
+            raise TimeoutError()
+        self.s.is1 = SimpleNamespace(issue=offline)
+        self.approved()
+        status, data = self.extended(want_is1=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["keys"]), 3)
+        self.assertEqual(data["extra_keys"], [])
+        self.assertEqual(data["extra_warning"], "is1_unavailable")
+        self.assertEqual(self.extended(want_is1=True)[0], 410)
+
     def test_only_issued_profiles_for_approved_nodes(self):
         calls = []
         def issued(uid, node, alpn, until):

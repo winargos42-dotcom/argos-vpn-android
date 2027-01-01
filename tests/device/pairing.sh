@@ -106,7 +106,7 @@ PY
     fi
     bash "$tmp/project/build.sh"
 )
-timeout -k 5 330 adb install --no-streaming -g "$tmp/project/out/ARGOS-VPN-0.1.8-alpha.apk"
+timeout -k 5 330 adb install --no-streaming -g "$tmp/project/out/ARGOS-VPN-0.1.10-test.apk"
 installed=yes
 adb shell wm dismiss-keyguard
 for phase in enroll reopen extended; do

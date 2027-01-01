@@ -137,8 +137,8 @@ public final class PairingCheck extends Instrumentation {
                 require(!COMMAND.matcher(message.getText()).find());
                 require(d.getButton(AlertDialog.BUTTON_POSITIVE) != null
                         && "Открыть Telegram".contentEquals(d.getButton(AlertDialog.BUTTON_POSITIVE).getText()));
-                require(d.getButton(AlertDialog.BUTTON_NEUTRAL) != null
-                        && "Подтвердить".contentEquals(d.getButton(AlertDialog.BUTTON_NEUTRAL).getText()));
+                require(message.getText().toString().contains("к списку чатов")
+                        && !message.getText().toString().contains("Отправить"));
                 return true;
             }
             // A manual-import fallback is an immediate failure at this stage.

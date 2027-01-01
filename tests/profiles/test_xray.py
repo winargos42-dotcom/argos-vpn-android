@@ -181,7 +181,7 @@ def main(jar, xray):
                            input=json.dumps(cfg).encode(), check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f'PASS: {3*len(NODES)} Xray configuration checks (TUN, SOCKS5, combined)')
-        for node in ('BLR1', 'VPS2-guest', 'LC1-h2', 'LC1-h3', 'VPS2-h2', 'VPS2-h3'):
+        for node in NODES:
             integration(xray, tmp, node)
 
 

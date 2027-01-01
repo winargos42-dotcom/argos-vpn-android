@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import uuid
+from urllib.parse import urlsplit, parse_qs
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -122,15 +123,24 @@ def round_trip(client, db, extended=False):
     status, ticket = service.post("/api/android/start", request_body(client))
     require(status == 200, "Java challenge rejected")
     send(client, ticket)
+    intents = json.loads(request_body(client))
     request = request_body(client)
     path = "/api/android/exchange"
     require(service.post(path, request, **options)[0] == 202, "Expected pending before confirmation")
     require(not trial.calls, "Profiles fetched early")
     if extended:
         require(not extensions.issues and not extensions.calls, "Additional profiles fetched early")
-    command = "/start " + ticket["url"].split("?start=", 1)[1]
-    require(service.telegram(message(command)) == PROMPT, "Telegram deep link failed")
-    require(service.telegram(message("/confirm " + ticket["code"])) == APPROVED, "Confirmation failed")
+    launch, draft = (urlsplit(intents[k]) for k in ("launch", "draft"))
+    for link in (launch, draft):
+        require((link.scheme, link.netloc) == ("tg", "resolve"), "Wrong Telegram handler")
+    first, second = parse_qs(launch.query), parse_qs(draft.query)
+    require(first == {"domain": ["ExampleBot"], "start": ["av1_" + ticket["id"]]}, "Bad start")
+    require(second == {"domain": first["domain"], "text": ["/confirm " + ticket["code"]]}, "Bad draft")
+    require(service.telegram(message("/start " + first["start"][0])) == PROMPT, "Deep link failed")
+    # Same-chat navigation can discard start_text. Returning without sending
+    # must leave this exact request pending, with no profiles issued.
+    require(service.post(path, request, **options)[0] == 202 and not trial.calls, "Empty draft approved")
+    require(service.telegram(message(second["text"][0])) == APPROVED, "Retry failed")
     status, body = service.post(path, request, **options)
     require(status == 200 and body["expires_at"] == trial.until, "Exchange failed")
     require(service.post(path, request, **options)[0] == 410, "Ticket replay allowed")
@@ -155,7 +165,7 @@ def main(json_jar, android_jar):
             if extended:
                 command.append("--extended")
             db = Path(tmp) / ("extended.db" if extended else "pairing.db")
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as client:
                 try:
                     round_trip(client, db, extended)
                 finally:
